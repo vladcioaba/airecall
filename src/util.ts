@@ -238,7 +238,7 @@ export function addDaily(
   target: NonNullable<import('./types.ts').Session['usageDaily']>,
   ms: number | undefined,
   model: string,
-  u: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number },
+  u: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number },
 ): void {
   const key = safeKey(model);
   if (!ms || !key) return;
@@ -248,6 +248,7 @@ export function addDaily(
   m.output += num(u.output);
   m.cacheRead += num(u.cacheRead);
   m.cacheWrite += num(u.cacheWrite);
+  if (num(u.cacheWrite1h)) m.cacheWrite1h = num(m.cacheWrite1h) + num(u.cacheWrite1h);
 }
 
 /** The last lines of an agent reply: control chars stripped, secrets redacted, earlier text dropped. */

@@ -12,14 +12,15 @@ export interface Session {
   assistantMessages?: number;
   toolCalls?: number;
   models?: string[];
-  tokens?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** cacheWrite counts both TTLs; cacheWrite1h is the 1-hour part of it (absent in older data = all 5-minute). */
+  tokens?: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number };
   costUSD?: number;
   linesAdded?: number;
   linesRemoved?: number;
   topTools?: Record<string, number>;
   running?: boolean;
   /** Token usage per local day (YYYY-MM-DD) per model. */
-  usageDaily?: Record<string, Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>;
+  usageDaily?: Record<string, Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number }>>;
   /** Last thing you asked, and the agent's last text reply (redacted, shortened). Not persisted. */
   lastPrompt?: string;
   lastReply?: string;

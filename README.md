@@ -50,14 +50,16 @@ Node ≥ 22.13. No runtime dependencies.
 
 ```bash
 npm install -g walshard-ai-recall
-airecall init zsh >> ~/.zshrc   # or ~/.bashrc; static function, nothing eval'd at startup
 ```
+
+Optional: `airecall init zsh >> ~/.zshrc` (or `~/.bashrc`) installs a small static shell function
+(nothing eval'd at startup) so your shell also stays in the project folder after you quit the agent.
 
 Windows (PowerShell):
 
 ```powershell
 npm install -g walshard-ai-recall
-airecall init powershell >> $PROFILE   # then open a new PowerShell window
+airecall init powershell >> $PROFILE   # optional, same as above; then open a new PowerShell window
 ```
 
 From source (development):
@@ -73,8 +75,8 @@ node src/cli.ts list            # Node ≥ 23.6 runs the TypeScript sources dire
 Then:
 
 ```bash
-airecall                          # browser picker; terminal waits. Click a project/session →
-                               # server stops, port closes, terminal cd's + resumes
+airecall                          # browser picker; terminal waits. "Resume here" → server stops,
+                               # port closes, the agent resumes in this terminal, in the project
 airecall list [filter] [--json]   # terminal only: all projects, newest first
 airecall search <words…>          # terminal only: paths, titles, memory, plans, every prompt
 airecall show <filter|#>          # terminal only: details
@@ -85,9 +87,13 @@ airecall forget <filter|id>       # remove sessions from airecall's index
 airecall purge                    # delete airecall's index
 ```
 
-Picker details: random free port per run; closing the tab ends it within ~15 s; Ctrl+C cancels.
-Without the shell function, `airecall go` just prints the command (e.g. `cd '/path' && claude --resume <id>`)
-for you to copy. The function never evals it.
+Picker details: random free port per run. **Resume here** starts the agent (`claude --resume <id>`,
+`copilot --resume <id>` or `codex resume <id>`) in the project folder, attached to the terminal you
+ran `airecall` from; when you quit it you're back in your previous folder (or still in the project,
+with the optional shell function). **New window** opens another terminal window in the project and
+resumes the session there, keeping the picker open; on macOS the first use asks permission to control
+Terminal (or iTerm). **Close** or Ctrl+C cancels; a closed tab stops the picker about 2.5 minutes later.
+`airecall go --print` prints the command instead (e.g. `cd '/path' && claude --resume <id>`).
 
 ## Data sources
 

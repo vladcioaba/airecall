@@ -30,6 +30,16 @@ const RESUME: Record<Tool, ((id?: string) => string[]) | undefined> = {
   'vscode-copilot': undefined,
 };
 
+/**
+ * argv that resumes a session (or opens the tool's own session list when no id), or undefined
+ * when the tool has no CLI resume (VS Code) or the id is unsafe. Only fixed words + a validated id.
+ */
+export function resumeArgv(tool?: Tool, sessionId?: string): string[] | undefined {
+  if (!tool || !RESUME[tool]) return undefined;
+  if (sessionId !== undefined && !validSessionId(sessionId)) return undefined;
+  return RESUME[tool]!(sessionId);
+}
+
 /** POSIX sh single-quote. */
 function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;

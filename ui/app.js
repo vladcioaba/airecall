@@ -206,9 +206,9 @@ function renderDetail() {
       </div>
       <div class="actions">
         ${state.pick
-          ? `<button class="btn primary" data-act="choose" ${p.exists ? '' : 'disabled'} title="Close this page and continue in your terminal (Enter)">Open in terminal ↵</button>`
+          ? `<button class="btn primary" data-act="choose" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Close this page and resume the latest session in the terminal you started airecall from (Enter)' : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${latest(p) ? 'Resume here ↵' : 'Open here ↵'}</button>`
           : `<button class="btn primary" data-act="copy-resume" ${p.resume ? '' : 'disabled'} title="cd into folder and resume a Claude session">Copy resume cmd</button>`}
-        <button class="btn" data-act="open" data-app="terminal" ${p.exists ? '' : 'disabled'}>Terminal</button>
+        <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Open a new terminal window and resume the latest session there' : 'Open a new terminal window in this folder'}">New window</button>
         <button class="btn" data-act="open" data-app="vscode" ${p.exists ? '' : 'disabled'}>VS Code</button>
         <button class="btn" data-act="open" data-app="folder" ${p.exists ? '' : 'disabled'}>Folder</button>
       </div>
@@ -288,13 +288,16 @@ function overviewPane(p) {
               <div class="s-sub"><span class="badge ${s.tool}">${TOOL_SHORT[s.tool]}</span> ${rel(s.end ?? s.start)}${s.branch ? ' · ⎇ ' + esc(s.branch) : ''}${s.userMessages ? ` · ${s.userMessages} msg` : ''}</div>
               ${s.lastReply ? `<div class="rr-reply" title="Last lines of the agent's last reply">${esc(tail(plain(s.lastReply), 220))}</div>` : ''}
             </div>
-            ${state.pick
-              ? `<button class="btn ${i === 0 ? 'primary' : ''}" data-act="choose" data-session="${esc(s.id)}" title="Close this page and resume this session in your terminal">Resume</button>`
-              : `<button class="btn" data-act="copy" data-text="${esc(s.resume)}" title="Copy the command that resumes this session">Copy</button>`}
+            <div class="rr-btns">
+              ${state.pick
+                ? `<button class="btn ${i === 0 ? 'primary' : ''}" data-act="choose" data-session="${esc(s.id)}" title="Close this page and resume this session in the terminal you started airecall from">Resume here</button>`
+                : `<button class="btn" data-act="copy" data-text="${esc(s.resume)}" title="Copy the command that resumes this session">Copy</button>`}
+              <button class="btn" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>
+            </div>
           </div>`).join('')}
         ${resumable.length > 8 ? `<div class="s-sub" style="padding:8px 14px">${resumable.length - 8} older — see the Sessions tab</div>` : ''}
       </div>
-      ${state.pick ? '<p class="note">“Open in terminal ↵” (top) opens the agent\'s own session list instead of a specific session.</p>' : ''}` : ''}
+      ${state.pick ? '<p class="note">“Resume here” runs the agent in the terminal you started airecall from and closes this page. “New window” opens another terminal and keeps this page open.</p>' : ''}` : ''}
 
     ${projectMem.length ? `
       <h3 class="section-title">Project memory</h3>
@@ -360,9 +363,9 @@ function sessionsPane(p) {
                 <td class="num">${s.costUSD ? '$' + s.costUSD.toFixed(2) : '—'}</td>
                 <td>${resumeCmd(p, s) && !s.archived
                   ? state.pick
-                    ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume this</button>`
+                    ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume here</button>`
                     : `<button class="btn small" data-act="copy" data-text="${esc(resumeCmd(p, s))}">Copy resume</button>`
-                  : ''}</td>
+                  : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}</td>
               </tr>`;
             })
             .join('')}
@@ -481,6 +484,7 @@ async function showStats(days = state.statsDays) {
         ${stat('Messages', compact(ca.totalMessages ?? 0), ca.busiestHours.length ? 'busiest ' + ca.busiestHours.map((x) => String(x.hour).padStart(2, '0') + ':00').join(', ') : '')}
       </div>
       <table><tbody>${ca.models.map((m) => `<tr><td class="mono">${esc(m.model)}</td><td class="num">${compact(m.tokens)}</td><td class="num">${m.costUSD ? usd(m.costUSD) : m.estCostUSD != null ? '≈ ' + usd(m.estCostUSD) : 'n/a'}</td></tr>`).join('')}</tbody></table>
+      ${!ca.costUSD && ca.estCostUSD ? '<p class="note">Lower bound: this file doesn\'t say which cache writes used the 1-hour TTL (2× input price), so all are priced at the 5-minute rate (1.25×).</p>' : ''}
       ${staleDays > 7 ? `<p class="note">Claude Code stopped updating this file ${staleDays} days ago; newer usage appears only in the sections above.</p>` : ''}
     </div>` : ''}
   </div>`;
@@ -533,6 +537,8 @@ function factsRow(p) {
   ].filter(Boolean);
   return f.length ? `<dl class="facts">${f.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : '';
 }
+/** Newest session that can be resumed from a terminal (server only sets `resume` for those). */
+function latest(p) { return p.sessions.find((s) => s.resume && !s.archived); }
 function stat(k, v, s = '') { return `<div class="stat" title="${esc(s ? `${k}: ${v} · ${s}` : `${k}: ${v}`)}"><div class="k">${k}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}</div>`; }
 function empty(msg, hint = '') { return `<div class="card" style="padding:28px;text-align:center"><div>${esc(msg)}</div>${hint ? `<div class="muted small" style="margin-top:6px">${esc(hint)}</div>` : ''}</div>`; }
 function countBy(arr, fn) { return arr.reduce((a, x) => ((a[fn(x)] = (a[fn(x)] ?? 0) + 1), a), {}); }
@@ -615,7 +621,7 @@ $('#detail').addEventListener('click', async (e) => {
       document.querySelector('.app').classList.remove('has-detail');
       break;
     case 'choose':
-      choose(p, b.dataset.session);
+      choose(p, b.dataset.session || undefined);
       break;
     case 'copy-resume':
       if (p.resume) copy(p.resume);
@@ -624,8 +630,8 @@ $('#detail').addEventListener('click', async (e) => {
       copy(b.dataset.text);
       break;
     case 'open': {
-      const r = await api('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, app: b.dataset.app }) });
-      toast(r.ok ? `Opening ${b.dataset.app}…` : 'Could not open');
+      const r = await api('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, app: b.dataset.app, sessionId: b.dataset.session || undefined }) });
+      toast(!r.ok ? 'Could not open' : b.dataset.app === 'terminal' ? (b.dataset.session ? 'Opening a new terminal and resuming…' : 'Opening a new terminal…') : `Opening ${b.dataset.app}…`);
       break;
     }
     case 'view': {
@@ -646,7 +652,7 @@ $('#detail').addEventListener('click', async (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input') && !['Escape', 'ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
   if (e.target.matches('input, select') && e.key === 'Enter') return;
-  if (e.key === 'Enter' && state.pick && state.detail?.resume && e.target === document.body) { e.preventDefault(); choose(state.detail); }
+  if (e.key === 'Enter' && state.pick && state.detail?.exists && e.target === document.body) { e.preventDefault(); choose(state.detail, latest(state.detail)?.id); }
   else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
   else if (e.key === 'Escape') { $('#q').blur(); }
   else if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load(true);
@@ -672,7 +678,7 @@ async function initPick() {
   } catch {}
   if (!state.pick) return;
   document.body.classList.add('pick-mode');
-  $('.sidebar').insertAdjacentHTML('afterbegin', '<div class="pick-banner"><span>Choose a project → <b>Open in terminal</b> (or press Enter).</span><button type="button" class="pick-close" title="Cancel and stop the airecall server">Close</button></div>');
+  $('.sidebar').insertAdjacentHTML('afterbegin', '<div class="pick-banner"><span>Choose a project → <b>Resume here</b> (or press Enter).</span><button type="button" class="pick-close" title="Cancel and stop the airecall server">Close</button></div>');
   $('.pick-close').addEventListener('click', closePick);
   // Heartbeat: lets the server notice a closed tab. Ping again as soon as a
   // throttled background tab becomes visible.

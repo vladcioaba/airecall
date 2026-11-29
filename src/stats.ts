@@ -67,7 +67,9 @@ export interface ClaudeAllTime {
   totalMessages?: number;
   firstSessionDate?: string;
   costUSD: number;
-  /** API list-price estimate from its token counts (costUSD is 0 on subscriptions). */
+  /** API list-price estimate from its token counts (costUSD is 0 on subscriptions).
+   *  stats-cache.json has no cache-TTL split, so cache writes are priced at the 5-minute
+   *  rate: a lower bound when 1-hour caching was used. */
   estCostUSD: number;
   models: { model: string; tokens: number; costUSD: number; estCostUSD?: number }[];
   busiestHours: { hour: number; count: number }[];

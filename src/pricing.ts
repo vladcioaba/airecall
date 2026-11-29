@@ -2,7 +2,8 @@
  * Anthropic first-party API list prices, USD per 1M tokens (snapshot 2026-11-03).
  * Used only to ESTIMATE an API-equivalent cost from token counts. Subscription users
  * (Claude Pro/Max) don't pay per token, so treat these as "what this would cost on the API".
- * Cache write = 1.25 × input (5-minute TTL); cache read = 0.1 × input unless listed.
+ * Cache write = 1.25 × input for the 5-minute TTL, 2 × input for the 1-hour TTL;
+ * cache read = 0.1 × input unless listed.
  */
 interface Rate {
   input: number;
@@ -40,11 +41,14 @@ export interface Usage {
   input: number;
   output: number;
   cacheRead: number;
+  /** All cache-write tokens, both TTLs. */
   cacheWrite: number;
+  /** The part of cacheWrite written with the 1-hour TTL (billed at 2 × input). Absent = all 5-minute. */
+  cacheWrite1h?: number;
 }
 
 export function emptyUsage(): Usage {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 };
 }
 
 const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
@@ -54,6 +58,7 @@ export function addUsage(a: Usage, b: Partial<Usage> | undefined): Usage {
   a.output += n(b?.output);
   a.cacheRead += n(b?.cacheRead);
   a.cacheWrite += n(b?.cacheWrite);
+  a.cacheWrite1h = n(a.cacheWrite1h) + n(b?.cacheWrite1h);
   return a;
 }
 
@@ -71,5 +76,7 @@ export function estimateCost(model: string, u: Usage): number | undefined {
   const r = rateFor(model);
   if (!r) return undefined;
   const cacheRead = r.cacheRead ?? r.input * 0.1;
-  return (u.input * r.input + u.output * r.output + u.cacheWrite * r.input * 1.25 + u.cacheRead * cacheRead) / 1e6;
+  const write1h = Math.min(n(u.cacheWrite1h), n(u.cacheWrite)); // can't exceed the total
+  const write5m = n(u.cacheWrite) - write1h;
+  return (n(u.input) * r.input + n(u.output) * r.output + write5m * r.input * 1.25 + write1h * r.input * 2 + n(u.cacheRead) * cacheRead) / 1e6;
 }

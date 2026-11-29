@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 import { version } from './version.ts';
 
@@ -16,7 +18,7 @@ import { search } from './search.ts';
 import { computeStats } from './stats.ts';
 import { totalTokens } from './pricing.ts';
 import type { Project, Tool } from './types.ts';
-import { handoff, resumeCommand } from './resume.ts';
+import { handoff, resumeArgv, resumeCommand, validPath } from './resume.ts';
 import { forget, purge, STORE_FILE } from './store.ts';
 import { clean, oneLine, tildify } from './util.ts';
 
@@ -88,27 +90,72 @@ const HELP = `${bold('Walshard AI Recall')} (airecall) — find and resume AI ag
 
 ${bold('Usage')}
   airecall                          open the picker in the browser; on choice the server
-                                 stops and your terminal cd's + resumes (needs init)
+                                 stops and the agent resumes right here, in the project folder
   airecall list [filter] [--json]   list all projects, newest first
   airecall show <filter|#>          details for one project in the terminal
   airecall stats [filter] [--days N] [--json]   tokens + cost by tool, model, project, day
   airecall search <words…>          full-text: paths, session titles, memory, plans, all prompts
   airecall pick [filter]            choose a project interactively; prints its path
   airecall ui [--port 4545] [--no-open]   open the local web dashboard
-  airecall go [--path]              pick in the browser; server stops on choice;
-                                 prints a resume command (or just the path)
+  airecall go [--print|--path]      pick in the browser; server stops on choice; resumes here
+                                 (--print: print the resume command, --path: just the path)
   airecall forget <filter|session-id>   delete matching sessions from airecall's index
   airecall purge                    delete airecall's whole index (${tildify(STORE_FILE)})
   airecall version               print the installed version (also --version, -v)
   airecall help
 
-${bold('Setup')} (once — writes a static function, nothing is eval'd at shell startup):
+${bold('Optional setup')} (once — also leaves your shell in the project after you quit the agent;
+writes a static function, nothing is eval'd at shell startup):
   airecall init zsh >> ~/.zshrc               ${dim('# bash: ~/.bashrc')}
   airecall init powershell >> $PROFILE        ${dim('# Windows PowerShell')}
 
 ${bold('Terminal-only picker')}:
   cr() { local p; p="$(airecall pick "$@")" || return; cd "$p" && claude --resume; }
 `;
+
+/**
+ * "Resume here": start the agent in the chosen folder, attached to this terminal.
+ * A child process can't change the parent shell's directory, so the agent itself gets the
+ * folder as its cwd. No shell parses the path: it only travels as `cwd`. The command line is
+ * fixed words plus a validated session id. Projects without a CLI agent get a subshell.
+ */
+function runHere(dir: string, tool?: Tool, sessionId?: string): Promise<number> {
+  const win = process.platform === 'win32';
+  if (!validPath(dir)) {
+    fail('refusing unsafe path');
+    return Promise.resolve(1);
+  }
+  const agent = resumeArgv(tool, sessionId);
+  const userShell = process.env.SHELL && path.isAbsolute(process.env.SHELL) ? process.env.SHELL : '/bin/sh';
+  const argv = agent ?? (win ? ['powershell', '-NoLogo'] : [userShell]);
+  process.stderr.write(dim(`→ ${tildify(dir)} · ${agent ? argv.join(' ') : 'new shell (exit to return)'}\n`));
+  // Windows: agents are often .cmd shims, which Node won't spawn without a shell. The cmd.exe
+  // line holds only fixed words and a validated id ([A-Za-z0-9._-]), never the path.
+  const child = win
+    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${argv.join(' ')}"`], { cwd: dir, stdio: 'inherit', windowsVerbatimArguments: true })
+    : spawn(argv[0]!, argv.slice(1), { cwd: dir, stdio: 'inherit' });
+  // Ctrl+C belongs to the agent now (it reaches the whole foreground group); don't die under it.
+  const ignore = () => {};
+  process.on('SIGINT', ignore);
+  process.on('SIGQUIT', ignore);
+  const forward = (sig: NodeJS.Signals) => () => child.kill(sig);
+  process.on('SIGTERM', forward('SIGTERM'));
+  process.on('SIGHUP', forward('SIGHUP'));
+  return new Promise((resolve) => {
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      fail(e.code === 'ENOENT' ? `${argv[0]} not found on PATH. Run it yourself: ${resumeCommand(dir, tool, sessionId) ?? dir}` : `could not start ${argv[0]}: ${e.message}`);
+      resolve(127);
+    });
+    child.on('exit', (code, signal) => {
+      if (agent) {
+        const sh = win ? 'powershell' : path.basename(userShell) === 'bash' ? 'bash' : 'zsh';
+        const rc = win ? '$PROFILE' : sh === 'bash' ? '~/.bashrc' : '~/.zshrc';
+        process.stderr.write(dim(`\nback in your previous folder · to stay in the project after you quit: airecall init ${sh} >> ${rc}\n`));
+      }
+      resolve(code ?? (signal ? 1 : 0));
+    });
+  });
+}
 
 async function main(argv: string[]): Promise<void> {
   const [cmd = 'go', ...rest] = argv;
@@ -191,6 +238,10 @@ async function main(argv: string[]): Promise<void> {
         process.exit(1);
       }
       const { project, tool, sessionId } = choice;
+      // Default: run the agent right here, in the project folder (no shell setup needed).
+      const interactive = process.stdin.isTTY && process.stdout.isTTY;
+      if (interactive && !flags.has('--handoff') && !flags.has('--path') && !flags.has('--print'))
+        process.exit(await runHere(project.path, tool, sessionId));
       const out = flags.has('--handoff')
         ? handoff(project.path, tool, sessionId)
         : flags.has('--path')
@@ -201,8 +252,6 @@ async function main(argv: string[]): Promise<void> {
         process.exit(1);
       }
       process.stdout.write(out + '\n');
-      if (process.stdout.isTTY && !flags.has('--handoff'))
-        process.stderr.write(dim('tip: `airecall init zsh >> ~/.zshrc` once, and bare `airecall` will cd + resume for you\n'));
       process.exit(0);
     }
     case 'init': {
@@ -410,6 +459,7 @@ function printStats(st: ReturnType<typeof computeStats>, filter: string): void {
     w(`  ${bold(money(ca.costUSD || ca.estCostUSD))} ${dim(ca.costUSD ? 'recorded cost' : '≈ API-price equivalent')}   ${bold(String(ca.totalSessions ?? '?'))} ${dim('sessions')}   ${bold(num(ca.totalMessages ?? 0))} ${dim('messages')}   ${dim('since ' + (ca.firstSessionDate?.slice(0, 10) ?? '?'))}`);
     for (const m of ca.models.slice(0, 6)) w(`  ${clean(m.model).padEnd(28)} ${num(m.tokens).padStart(7)}  ${(m.costUSD ? money(m.costUSD) : m.estCostUSD !== undefined ? '≈' + money(m.estCostUSD) : 'n/a').padStart(9)}`);
     if (ca.busiestHours.length) w(dim(`  busiest hours: ${ca.busiestHours.map((x) => `${String(x.hour).padStart(2, '0')}:00`).join(', ')}`));
+    if (!ca.costUSD && ca.estCostUSD) w(dim('  lower bound: this file has no cache-TTL split, so all cache writes are priced at the 5-minute rate'));
     if (stale > 7) w(yellow(`  note: Claude stopped updating this file ${Math.round(stale)} days ago — newer usage is only in the sections above`));
   }
 }

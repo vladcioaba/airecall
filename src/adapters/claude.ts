@@ -170,7 +170,7 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
     userMessages: 0,
     assistantMessages: 0,
     toolCalls: 0,
-    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 },
     topTools: dict(),
     usageDaily: dict(),
   };
@@ -235,16 +235,24 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         if (!parent) s.assistantMessages!++;
         const u = m.usage;
         if (u && typeof u === 'object') {
+          // cache_creation splits writes by TTL; 1-hour writes cost 2 × input vs 1.25 × for 5-minute.
+          // Without the split (older transcripts) everything counts as 5-minute.
+          const cc = u.cache_creation && typeof u.cache_creation === 'object' ? u.cache_creation : undefined;
+          const w5m = num(cc?.ephemeral_5m_input_tokens);
+          const w1h = num(cc?.ephemeral_1h_input_tokens);
+          const cacheWrite = Math.max(num(u.cache_creation_input_tokens), w5m + w1h);
           const usage = {
             input: num(u.input_tokens),
             output: num(u.output_tokens),
             cacheRead: num(u.cache_read_input_tokens),
-            cacheWrite: num(u.cache_creation_input_tokens),
+            cacheWrite,
+            cacheWrite1h: Math.min(w1h, cacheWrite),
           };
           s.tokens!.input += usage.input;
           s.tokens!.output += usage.output;
           s.tokens!.cacheRead += usage.cacheRead;
           s.tokens!.cacheWrite += usage.cacheWrite;
+          s.tokens!.cacheWrite1h = num(s.tokens!.cacheWrite1h) + usage.cacheWrite1h;
           if (!model?.startsWith('<')) addDaily(s.usageDaily!, ts, model ?? 'unknown', usage);
         }
         break;

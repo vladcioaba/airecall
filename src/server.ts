@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resumeCommand, validSessionId } from './resume.ts';
+import { resumeArgv, resumeCommand, validSessionId } from './resume.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { computeStats } from './stats.ts';
@@ -191,7 +191,15 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (!p || !p.exists) throw new HttpError(404, 'unknown project');
         if (!['folder', 'terminal', 'vscode'].includes(body.app)) throw new HttpError(400, 'bad app');
         if (isBundle(p.path)) throw new HttpError(400, 'refusing to open an application bundle');
-        openWith(body.app, p.path);
+        if (body.app === 'terminal') {
+          // "New window": a new terminal in the project, resuming the given session if any
+          let s: Project['sessions'][number] | undefined;
+          if (body.sessionId !== undefined) {
+            s = p.sessions.find((x) => x.id === body.sessionId);
+            if (!s || s.archived || !validSessionId(s.id)) throw new HttpError(400, 'bad session');
+          }
+          openTerminal(p.path, s?.tool, s?.id);
+        } else openWith(body.app, p.path);
         return json(res, { ok: true });
       }
     }
@@ -261,6 +269,44 @@ function isBundle(p: string): boolean {
   }
 }
 
+/**
+ * New terminal window in `target`, running the agent's resume command when given.
+ * macOS: the command goes to Terminal/iTerm as an osascript *argument* (no AppleScript string
+ * building); it is resumeCommand()'s POSIX-quoted `cd '<dir>' && claude --resume <id>`.
+ * Windows/Linux: the path only travels as cwd; the command is fixed words + a validated id.
+ * Without a session (or if scripting is refused) it opens a plain shell in the folder.
+ */
+function openTerminal(target: string, tool?: Tool, sessionId?: string): void {
+  const quiet = () => {};
+  const argv = resumeArgv(tool, sessionId);
+  if (process.platform === 'darwin') {
+    const plain = () => void execFile('open', ['-a', 'Terminal', target], quiet);
+    const cmd = argv && resumeCommand(target, tool, sessionId, 'darwin');
+    if (!cmd) return plain();
+    const iterm = process.env.TERM_PROGRAM === 'iTerm.app';
+    const script = iterm
+      ? ['on run argv', 'tell application "iTerm"', 'activate', 'set w to (create window with default profile)', 'tell current session of w to write text (item 1 of argv)', 'end tell', 'end run']
+      : ['on run argv', 'tell application "Terminal"', 'activate', 'do script (item 1 of argv)', 'end tell', 'end run'];
+    // first use asks macOS for permission to control the terminal app; if refused, open a plain one
+    execFile('osascript', [...script.flatMap((l) => ['-e', l]), cmd], (err) => err && plain());
+    return;
+  }
+  if (process.platform === 'win32') {
+    const run = argv ? ['powershell', '-NoExit', '-Command', ...argv] : [];
+    const ps = () =>
+      spawn('cmd', ['/c', 'start', '""', 'powershell', '-NoExit', ...(argv ? ['-Command', ...argv] : [])], { cwd: target, detached: true, stdio: 'ignore', windowsVerbatimArguments: true })
+        .on('error', quiet)
+        .unref();
+    // Windows Terminal: `-d .` = its own cwd, so the path never enters wt's command line
+    // (wt splits on `;`, which is legal in folder names)
+    const wt = spawn('wt', ['-d', '.', ...run], { cwd: target, detached: true, stdio: 'ignore' });
+    wt.on('error', ps); // wt.exe not installed
+    wt.unref();
+    return;
+  }
+  spawn('x-terminal-emulator', argv ? ['-e', ...argv] : [], { cwd: target, detached: true, stdio: 'ignore' }).on('error', quiet).unref();
+}
+
 function openWith(app: string, target: string): void {
   const mac = process.platform === 'darwin';
   const win = process.platform === 'win32';
@@ -277,21 +323,6 @@ function openWith(app: string, target: string): void {
       execFile('code', [target], (err) => {
         if (err && mac) execFile('open', ['-a', 'Visual Studio Code', target], quiet);
       });
-      return;
-    case 'terminal':
-      if (mac) execFile('open', ['-a', 'Terminal', target], quiet);
-      // no path inside a cmd.exe command line (cmd re-parses %VAR%, ^, & …): use cwd instead
-      else if (win) {
-        // prefer Windows Terminal (`wt -d <dir>` — argv, no shell); fall back to a new PowerShell window started in cwd
-        const ps = () =>
-          spawn('cmd', ['/c', 'start', '""', 'powershell', '-NoExit'], { cwd: target, detached: true, stdio: 'ignore', windowsVerbatimArguments: true })
-            .on('error', quiet)
-            .unref();
-        const wt = spawn('wt', ['-d', target], { detached: true, stdio: 'ignore' });
-        wt.on('error', ps); // wt.exe not installed
-        wt.unref();
-      }
-      else spawn('x-terminal-emulator', [], { cwd: target, detached: true, stdio: 'ignore' }).on('error', quiet).unref();
       return;
     case 'folder':
       if (mac) execFile('open', ['-R', target], quiet); // reveal in Finder, never launch

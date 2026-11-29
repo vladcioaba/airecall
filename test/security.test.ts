@@ -55,7 +55,7 @@ w(`.claude/projects/${enc(a)}/memory/ok.md`, '---\ndescription: uses "token: abc
 const { scanAll, readProjectFile } = await import('../src/scan.ts');
 const { search } = await import('../src/search.ts');
 const { redact } = await import('../src/util.ts');
-const { resumeCommand, handoff, validSessionId } = await import('../src/resume.ts');
+const { resumeCommand, handoff, validSessionId, resumeArgv } = await import('../src/resume.ts');
 
 test('malformed records never crash the scan', async () => {
   const r = await scanAll();
@@ -184,4 +184,13 @@ test('Windows: drive/UNC paths accepted, PowerShell-quoted resume commands', () 
   assert.equal(resumeCommand('C:\\x', 'claude', '--flag', W), undefined);
   assert.equal(handoff('C:\\Users\\me\\p', 'copilot-cli', 'id-1', W), 'C:\\Users\\me\\p\tcopilot-cli\tid-1');
   assert.equal(resumeCommand('C:\\x', 'claude', undefined, 'darwin'), undefined, 'win path not valid on posix');
+});
+
+test('resumeArgv: fixed words plus a validated id, nothing for VS Code or unsafe ids', () => {
+  assert.deepEqual(resumeArgv('claude', 'abc-123'), ['claude', '--resume', 'abc-123']);
+  assert.deepEqual(resumeArgv('codex', 'abc'), ['codex', 'resume', 'abc']);
+  assert.deepEqual(resumeArgv('copilot-cli'), ['copilot', '--resume']);
+  assert.equal(resumeArgv('vscode-copilot', 'abc'), undefined);
+  assert.equal(resumeArgv(undefined, 'abc'), undefined);
+  for (const bad of ['--dangerously-skip-permissions', 'x;touch PWN', 'a b', '$(id)', '']) assert.equal(resumeArgv('claude', bad), undefined, bad);
 });
