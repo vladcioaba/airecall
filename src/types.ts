@@ -1,4 +1,5 @@
-export type Tool = 'claude' | 'copilot-cli' | 'vscode-copilot' | 'codex';
+import type { Tool } from './tools.ts';
+export type { Tool };
 
 export interface Session {
   tool: Tool;

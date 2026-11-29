@@ -18,7 +18,8 @@ import { search } from './search.ts';
 import { computeStats } from './stats.ts';
 import { totalTokens } from './pricing.ts';
 import type { Project, Tool } from './types.ts';
-import { handoff, resumeArgv, resumeCommand, validPath } from './resume.ts';
+import { handoff, resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
+import { TOOL_IDS, TOOLS, isTool, startArgv, windowsLine } from './tools.ts';
 import { forget, purge, STORE_FILE } from './store.ts';
 import { clean, oneLine, tildify } from './util.ts';
 
@@ -27,13 +28,7 @@ let useColor = !!process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string) => (s: string) => (useColor ? `\x1b[${code}m${s}\x1b[0m` : s);
 const dim = c('2'), bold = c('1'), red = c('31'), green = c('32'), yellow = c('33'), cyan = c('36'), magenta = c('35');
 
-const BADGE: Record<Tool, [string, string]> = {
-  claude: ['38;5;173', 'CC'],
-  'copilot-cli': ['38;5;75', 'GH'],
-  'vscode-copilot': ['38;5;39', 'VS'],
-  codex: ['38;5;114', 'CX'],
-};
-const badge = (t: Tool) => c(BADGE[t][0])(BADGE[t][1]);
+const badge = (t: Tool) => { const i = TOOLS[t]; return i ? c(`38;5;${i.ansi}`)(i.badge) : dim('??'); };
 
 /**
  * Static shell function. Paste it into your rc file ONCE (`airecall init zsh >> ~/.zshrc`).
@@ -54,14 +49,11 @@ function airecall {
   if ($parts.Count -ne 3) { Write-Error 'airecall: bad handoff'; return }
   $dir, $tool, $id = $parts
   if (-not [System.IO.Path]::IsPathRooted($dir)) { Write-Error 'airecall: refusing path'; return }
-  if ($id -and $id -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') { Write-Error 'airecall: refusing session id'; return }
-  if ($tool -cnotin @('claude', 'copilot-cli', 'codex')) { Write-Error 'airecall: unknown tool'; return }
+  if ($id -and $id -cnotmatch '^([A-Za-z0-9][A-Za-z0-9._-]{0,127}|\+new|\+handoff)$') { Write-Error 'airecall: refusing session id'; return }
+  if ($tool -cnotmatch '^[a-z][a-z-]{0,31}$') { Write-Error 'airecall: unknown tool'; return }
   Set-Location -LiteralPath $dir
-  switch ($tool) {
-    'claude'      { if ($id) { claude --resume $id } else { claude --resume } }
-    'copilot-cli' { if ($id) { copilot --resume $id } else { copilot --resume } }
-    'codex'       { if ($id) { codex resume $id } else { codex resume } }
-  }
+  # airecall itself maps the tool to its fixed resume command (and re-validates both)
+  if ($id) { & $exe run $tool $id } else { & $exe run $tool }
 }
 `;
 
@@ -74,19 +66,15 @@ airecall() {
   __dir="\${__out%%"$__tab"*}"; __out="\${__out#*"$__tab"}"
   __tool="\${__out%%"$__tab"*}"; __id="\${__out#*"$__tab"}"
   case "$__dir" in /*) ;; *) echo "airecall: refusing path" >&2; return 1;; esac
-  case "$__id" in -*|*[!A-Za-z0-9._-]*) echo "airecall: refusing session id" >&2; return 1;; esac
-  case "$__tool" in claude|copilot-cli|codex) ;; *) echo "airecall: unknown tool" >&2; return 1;; esac
+  case "$__id" in +new|+handoff) ;; -*|*[!A-Za-z0-9._-]*) echo "airecall: refusing session id" >&2; return 1;; esac
+  case "$__tool" in ''|-*|*[!a-z-]*) echo "airecall: unknown tool" >&2; return 1;; esac
   cd -- "$__dir" || return
-  case "$__tool" in
-    claude) if [ -n "$__id" ]; then claude --resume "$__id"; else claude --resume; fi ;;
-    copilot-cli) if [ -n "$__id" ]; then copilot --resume "$__id"; else copilot --resume; fi ;;
-    codex) if [ -n "$__id" ]; then codex resume "$__id"; else codex resume; fi ;;
-    *) echo "airecall: unknown tool" >&2; return 1 ;;
-  esac
+  # airecall itself maps the tool to its fixed resume command (and re-validates both)
+  if [ -n "$__id" ]; then command airecall run "$__tool" "$__id"; else command airecall run "$__tool"; fi
 }
 `;
 
-const HELP = `${bold('Walshard AI Recall')} (airecall) — find and resume AI agent projects (Claude Code, Copilot CLI, VS Code Copilot, Codex)
+const HELP = `${bold('Walshard AI Recall')} (airecall) — find and resume AI agent projects (${TOOL_IDS.map((t) => TOOLS[t]!.label).join(', ')})
 
 ${bold('Usage')}
   airecall                          open the picker in the browser; on choice the server
@@ -119,20 +107,25 @@ ${bold('Terminal-only picker')}:
  * folder as its cwd. No shell parses the path: it only travels as `cwd`. The command line is
  * fixed words plus a validated session id. Projects without a CLI agent get a subshell.
  */
-function runHere(dir: string, tool?: Tool, sessionId?: string): Promise<number> {
+function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, startWith?: string[]): Promise<number> {
   const win = process.platform === 'win32';
   if (!validPath(dir)) {
     fail('refusing unsafe path');
     return Promise.resolve(1);
   }
-  const agent = resumeArgv(tool, sessionId);
+  const agent = startWith ?? resumeArgv(tool, sessionId);
   const userShell = process.env.SHELL && path.isAbsolute(process.env.SHELL) ? process.env.SHELL : '/bin/sh';
   const argv = agent ?? (win ? ['powershell', '-NoLogo'] : [userShell]);
-  process.stderr.write(dim(`→ ${tildify(dir)} · ${agent ? argv.join(' ') : 'new shell (exit to return)'}\n`));
+  process.stderr.write(dim(`→ ${tildify(dir)} · ${agent ? argv.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ') : 'new shell (exit to return)'}\n`));
   // Windows: agents are often .cmd shims, which Node won't spawn without a shell. The cmd.exe
-  // line holds only fixed words and a validated id ([A-Za-z0-9._-]), never the path.
+  // line holds only catalog words, a validated id or the fixed handoff prompt, never the path.
+  const line = win ? windowsLine(argv) : '';
+  if (line === undefined) {
+    fail('refusing to build that command line');
+    return Promise.resolve(1);
+  }
   const child = win
-    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${argv.join(' ')}"`], { cwd: dir, stdio: 'inherit', windowsVerbatimArguments: true })
+    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { cwd: dir, stdio: 'inherit', windowsVerbatimArguments: true })
     : spawn(argv[0]!, argv.slice(1), { cwd: dir, stdio: 'inherit' });
   // Ctrl+C belongs to the agent now (it reaches the whole foreground group); don't die under it.
   const ignore = () => {};
@@ -147,7 +140,7 @@ function runHere(dir: string, tool?: Tool, sessionId?: string): Promise<number> 
       resolve(127);
     });
     child.on('exit', (code, signal) => {
-      if (agent) {
+      if (agent && tip) {
         const sh = win ? 'powershell' : path.basename(userShell) === 'bash' ? 'bash' : 'zsh';
         const rc = win ? '$PROFILE' : sh === 'bash' ? '~/.bashrc' : '~/.zshrc';
         process.stderr.write(dim(`\nback in your previous folder · to stay in the project after you quit: airecall init ${sh} >> ${rc}\n`));
@@ -237,22 +230,40 @@ async function main(argv: string[]): Promise<void> {
         fail('no project chosen (closed from the browser, or the tab was closed)');
         process.exit(1);
       }
-      const { project, tool, sessionId } = choice;
+      const { path: dir, tool, sessionId, kind } = choice;
+      const fresh = kind === 'start' && tool ? startArgv(tool, choice.handoff) : undefined;
       // Default: run the agent right here, in the project folder (no shell setup needed).
       const interactive = process.stdin.isTTY && process.stdout.isTTY;
       if (interactive && !flags.has('--handoff') && !flags.has('--path') && !flags.has('--print'))
-        process.exit(await runHere(project.path, tool, sessionId));
+        process.exit(await runHere(dir, tool, sessionId, true, fresh));
+      // the shell function gets `dir<TAB>tool<TAB>id`, with +new / +handoff in place of an id to start fresh
       const out = flags.has('--handoff')
-        ? handoff(project.path, tool, sessionId)
+        ? fresh
+          ? validPath(dir) && !dir.includes('\t') && `${dir}\t${tool}\t${choice.handoff ? '+handoff' : '+new'}`
+          : handoff(dir, tool, sessionId)
         : flags.has('--path')
-          ? (resumeCommand(project.path) && project.path)
-          : resumeCommand(project.path, tool, sessionId);
+          ? (resumeCommand(dir) && dir)
+          : fresh
+            ? validPath(dir) && `cd ${shq(dir)} && ${fresh.map((a) => (/^[A-Za-z0-9._/:@-]+$/.test(a) ? a : shq(a))).join(' ')}`
+            : resumeCommand(dir, tool, sessionId);
       if (!out) {
         fail('refusing unsafe path or session id');
         process.exit(1);
       }
       process.stdout.write(out + '\n');
       process.exit(0);
+    }
+    case 'run': {
+      // used by the shell function after it cd's: `airecall run <tool> [session-id]`
+      const [tool, id] = rest.filter((a) => !a.startsWith('--'));
+      if (!isTool(tool)) return fail('usage: airecall run <tool> [session-id | +new | +handoff]');
+      if (id === '+new' || id === '+handoff') {
+        const argv = startArgv(tool, id === '+handoff');
+        if (!argv) return fail(`${tool} has no terminal command`);
+        process.exit(await runHere(process.cwd(), tool, undefined, false, argv));
+      }
+      if (!resumeArgv(tool) || (id !== undefined && !validSessionId(id))) return fail('usage: airecall run <tool> [session-id | +new | +handoff]');
+      process.exit(await runHere(process.cwd(), tool, id, false));
     }
     case 'init': {
       const shell = (args[0] ?? (process.platform === 'win32' ? 'powershell' : 'zsh')).toLowerCase();
@@ -336,9 +347,10 @@ function printList(projects: Project[], out: NodeJS.WriteStream): void {
     const running = p.sessions.some((s) => s.running);
     const mark = !p.exists ? red('✗') : running ? green('●') : ' ';
     const when = p.lastActive ? relDate(p.lastActive) : dim('—'.padEnd(10));
-    const tools = (['claude', 'copilot-cli', 'vscode-copilot', 'codex'] as Tool[])
-      .map((t) => (p.tools.includes(t) ? badge(t) : dim('··')))
-      .join(' ');
+    // up to 4 badges of the tools this project used (fits the 11-char column), then +N
+    const shown = p.tools.slice(0, p.tools.length > 4 ? 3 : 4).map(badge);
+    if (p.tools.length > 4) shown.push(dim(`+${p.tools.length - 3}`));
+    const tools = shown.join(' ') + ' '.repeat(Math.max(0, 11 - (shown.length * 3 - 1)));
     let name = tildify(p.path);
     if (name.length > nameW) name = '…' + name.slice(-(nameW - 1));
     const mem = p.memory.length ? magenta(String(p.memory.length).padStart(3)) : dim('  ·');
@@ -346,7 +358,7 @@ function printList(projects: Project[], out: NodeJS.WriteStream): void {
     const sum = oneLine(headline(p), Math.max(10, width - used));
     out.write(`${String(i + 1).padStart(3)}${mark} ${when}  ${tools} ${bold(name.padEnd(nameW))}  ${mem}  ${dim(sum)}\n`);
   });
-  out.write(dim(`\n${projects.length} projects · ● running  ✗ folder missing · CC claude  GH copilot-cli  VS vscode-copilot  CX codex\n`));
+  out.write(dim(`\n${projects.length} projects · ● running  ✗ folder missing · ${TOOL_IDS.filter((t) => projects.some((p) => p.tools.includes(t))).map((t) => `${TOOLS[t]!.badge} ${t}`).join('  ')}\n`));
 }
 
 function printDetail(p: Project): void {
@@ -405,7 +417,7 @@ const bar = (v: number, max: number, width = 20) => {
   const n = max > 0 ? Math.max(v > 0 ? 1 : 0, Math.round((v / max) * width)) : 0;
   return c('38;5;173')('█'.repeat(n)) + ' '.repeat(width - n);
 };
-const TOOL_NAME: Record<string, string> = { claude: 'Claude Code', 'copilot-cli': 'Copilot CLI', 'vscode-copilot': 'VS Code Copilot', codex: 'Codex' };
+const TOOL_NAME: Record<string, string> = Object.fromEntries(TOOL_IDS.map((t) => [t, TOOLS[t]!.label]));
 
 function printStats(st: ReturnType<typeof computeStats>, filter: string): void {
   const w = (s = '') => process.stdout.write(s + '\n');

@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url';
 import type { Contribution, Session } from '../types.ts';
 import { HOME, join, num, oneLine, readJson, readdir, redact, safeKey, str, text, toMs } from '../util.ts';
 
-function storageRoots(): string[] {
+/** <editor>/User folders of the VS Code family on this platform. */
+export function editorUserDirs(): string[] {
   const variants = ['Code', 'Code - Insiders', 'Cursor', 'Windsurf', 'VSCodium'];
   const base =
     process.platform === 'darwin'
@@ -10,7 +11,11 @@ function storageRoots(): string[] {
       : process.platform === 'win32'
         ? process.env.APPDATA ?? join(HOME, 'AppData', 'Roaming')
         : join(HOME, '.config');
-  return variants.map((v) => join(base, v, 'User', 'workspaceStorage'));
+  return variants.map((v) => join(base, v, 'User'));
+}
+
+function storageRoots(): string[] {
+  return editorUserDirs().map((u) => join(u, 'workspaceStorage'));
 }
 
 /** VS Code-family Copilot Chat: workspaceStorage/<hash>/{workspace.json, chatSessions/*.json} */

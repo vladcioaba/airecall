@@ -1,6 +1,6 @@
 {
   "name": "walshard-ai-recall",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Walshard AI Recall: find, inspect and resume every AI coding-agent project (Claude Code, Copilot, Codex, VS Code Copilot Chat) — local only.",
   "keywords": [
     "claude-code",
@@ -32,7 +32,9 @@
     "dist/",
     "ui/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "tools.json",
+    "CONTRIBUTING.md"
   ],
   "engines": {
     "node": ">=22.13"

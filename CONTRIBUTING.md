@@ -1,0 +1,47 @@
+# Contributing
+
+## Add or update an AI coding tool
+
+All tools AI Recall knows about are listed in [`tools.json`](tools.json). To add a tool, or fix a
+link or install command, edit its entry and open a pull request. No code change is needed for the
+Discover list, **New project** or **Continue in…**.
+
+```json
+"mytool": {
+  "label": "My Tool", "short": "MyTool", "maker": "Acme", "badge": "MT", "ansi": 141, "color": "#8a5cf6",
+  "home": "https://github.com/acme/mytool",
+  "install": { "*": "npm install -g @acme/mytool" },
+  "start": ["mytool"],
+  "resume": ["mytool", "--resume", "{id}"], "continue": ["mytool", "--continue"],
+  "prompt": ["mytool", "-i", "{prompt}"],
+  "reads": false
+}
+```
+
+| Field | Meaning |
+|---|---|
+| id (the key) | lowercase letters, digits and `-` |
+| `label`, `short`, `maker` | display names |
+| `badge`, `ansi` | two-letter terminal badge and its 256-color code |
+| `color` | web badge color, `#rrggbb` |
+| `home` | official page, `https` only |
+| `install` | official install command from the tool's own README, per platform: `darwin`, `linux`, `win32`, or `*` for all. Shown for the user to copy; AI Recall never runs it |
+| `start` | command that opens a fresh interactive session in the current folder |
+| `resume` / `continue` | resume a session by `{id}` / resume the latest one. Give both or neither |
+| `prompt` | open an interactive session with an opening prompt (`{prompt}`), used by **Continue in…**. Leave it out if the tool has no such flag |
+| `reads` | `false` until AI Recall has a session reader for the tool |
+
+Rules, checked when AI Recall loads the file (a bad entry is skipped with a warning):
+
+- Commands are arrays of plain words: letters, digits and `. _ / : @ -`. No shell syntax.
+- `{id}` and `{prompt}` each appear exactly once where used.
+- Link to the tool's official page and copy install commands from its official README.
+  Please mention the source in the pull request.
+
+## Add a session reader
+
+Reading a tool's sessions needs a small adapter in `src/adapters/`. It returns one entry per project
+folder with its sessions; see `src/adapters/qwen.ts` (JSONL) or `src/adapters/goose.ts` (SQLite) for
+compact examples. Treat every file as untrusted: type-check fields, open databases read-only, refuse
+symlinks, and run text through `text()` / `redact()`. Add a test with synthetic data in `test/`, then
+register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it) in `tools.json`.

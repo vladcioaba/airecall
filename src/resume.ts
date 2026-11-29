@@ -6,7 +6,7 @@
  * so they must look like ids: start alphanumeric (never a `-flag`), short, no shell metachars.
  */
 import path from 'node:path';
-import type { Tool } from './types.ts';
+import { TOOLS, type Tool } from './tools.ts';
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -23,25 +23,20 @@ export function validPath(p: unknown, platform: NodeJS.Platform = process.platfo
   return p.startsWith('/');
 }
 
-const RESUME: Record<Tool, ((id?: string) => string[]) | undefined> = {
-  claude: (id) => (id ? ['claude', '--resume', id] : ['claude', '--resume']),
-  'copilot-cli': (id) => (id ? ['copilot', '--resume', id] : ['copilot', '--resume']),
-  codex: (id) => (id ? ['codex', 'resume', id] : ['codex', 'resume']),
-  'vscode-copilot': undefined,
-};
 
 /**
  * argv that resumes a session (or opens the tool's own session list when no id), or undefined
  * when the tool has no CLI resume (VS Code) or the id is unsafe. Only fixed words + a validated id.
  */
 export function resumeArgv(tool?: Tool, sessionId?: string): string[] | undefined {
-  if (!tool || !RESUME[tool]) return undefined;
+  const resume = tool && Object.hasOwn(TOOLS, tool) ? (TOOLS[tool] as { resume?: (id?: string) => string[] }).resume : undefined;
+  if (!resume) return undefined;
   if (sessionId !== undefined && !validSessionId(sessionId)) return undefined;
-  return RESUME[tool]!(sessionId);
+  return resume(sessionId);
 }
 
 /** POSIX sh single-quote. */
-function shq(s: string): string {
+export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -55,7 +50,7 @@ export function resumeCommand(dir: string, tool?: Tool, sessionId?: string, plat
   if (!validPath(dir, platform)) return undefined;
   const id = sessionId === undefined ? undefined : validSessionId(sessionId) ? sessionId : null;
   if (id === null) return undefined; // never silently drop a bad id into a different command
-  const argv = tool && RESUME[tool] ? RESUME[tool]!(id) : ['claude', '--resume'];
+  const argv = resumeArgv(tool, id ?? undefined) ?? ['claude', '--resume'];
   return platform === 'win32'
     ? `Set-Location -LiteralPath ${psq(dir)}; ${argv.join(' ')}` // PowerShell (the Windows default shell)
     : `cd ${shq(dir)} && ${argv.join(' ')}`;
@@ -68,6 +63,6 @@ export function resumeCommand(dir: string, tool?: Tool, sessionId?: string, plat
 export function handoff(dir: string, tool?: Tool, sessionId?: string, platform: NodeJS.Platform = process.platform): string | undefined {
   if (!validPath(dir, platform) || dir.includes('\t')) return undefined;
   if (sessionId !== undefined && !validSessionId(sessionId)) return undefined;
-  const t = tool && RESUME[tool] ? tool : 'claude';
+  const t = resumeArgv(tool) ? tool! : 'claude';
   return `${dir}\t${t}\t${sessionId ?? ''}`;
 }

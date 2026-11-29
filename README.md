@@ -1,8 +1,16 @@
 # Walshard AI Recall
 
-`airecall` finds every folder you used an AI coding agent in (Claude Code, GitHub Copilot CLI,
-VS Code Copilot Chat, Codex), even when you forgot the path, and shows its state, memory, sessions,
-prompts, tokens and cost. Pick one in the browser and your terminal lands in it, resuming the session.
+`airecall` finds every folder you used an AI coding tool in, even when you forgot the path, and shows
+its sessions, memory, last replies, tokens and cost. One project can hold sessions from many tools: Claude
+Code, GitHub Copilot (CLI and VS Code), Codex, Gemini CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline,
+Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, resuming the session.
+
+- **Continue in…** hands a project from one tool to another: AI Recall writes `.airecall/HANDOFF.md`
+  (last request and reply, recent prompts, plans, memory, links to the full transcripts) and starts the
+  next tool asking it to read that file first.
+- **New project** starts any installed tool in any folder.
+- **Discover CLIs** lists the tools AI Recall knows, with their pages and official install commands.
+  The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
 Read-only towards agent folders. Nothing leaves your machine.
 
@@ -37,7 +45,13 @@ everything it reads as hostile:
 - **Folder / Terminal / VS Code buttons:** macOS uses "reveal in Finder" (`open -R`), and
   application bundles are never opened. On Windows the path is never placed inside a cmd.exe
   command line.
-- **airecall's only write:** `~/.airecall/sessions.json` (directory 0700, file 0600, atomic write that
+- **Handoff file:** only when you click **Continue in…**, airecall writes `<project>/.airecall/HANDOFF.md`
+  and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
+  The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
+- **Tool catalog:** `tools.json` ships with the package and is never fetched at runtime. Every entry is
+  validated on load (plain-word commands, `https` links); a bad entry is skipped, not half-loaded.
+  Install commands are only ever copied for you to run; airecall never installs anything.
+- **airecall's index:** `~/.airecall/sessions.json` (directory 0700, file 0600, atomic write that
   never follows symlinks). It stores titles and numbers, no prompt text. Entries expire after 365
   days (`AIRECALL_INDEX_DAYS`), with a 10k-session cap. Remove data with `airecall forget <project|id>`
   or `airecall purge`. Disable the index with `AIRECALL_NO_INDEX=1`.
@@ -107,10 +121,20 @@ Terminal (or iTerm). **Close** or Ctrl+C cancels; a closed tab stops the picker 
 | Copilot CLI | `~/.copilot/session-state/*/` | workspace.yaml, events.jsonl, plan.md, session.db todos |
 | VS Code family | `…/User/workspaceStorage/*/chatSessions` | Copilot Chat sessions (Code, Insiders, Cursor, Windsurf, VSCodium) |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | sessions (format not yet verified) |
+| Gemini CLI | `~/.gemini/projects.json`, `~/.gemini/tmp/<project>/chats/session-*.jsonl` | sessions: summary, prompts, last reply, tokens, models, tools (format taken from Gemini CLI's source; Gemini tokens are counted but not priced) |
+| OpenCode | `~/.local/share/opencode/opencode.db` (SQLite: `session_v2`, `session_message`) | sessions: title, folder, tokens, cost, model, last prompt/reply |
+| Qwen Code | `~/.qwen/projects/*/chats/<id>.jsonl` | sessions: title, prompts, last reply, tokens, models, tools |
+| Kimi Code | `~/.kimi-code/session_index.jsonl`, `sessions/*/*/state.json`, `agents/main/wire.jsonl` | sessions: title, prompts, last reply (no tokens yet) |
+| Goose | `~/.local/share/goose/sessions/sessions.db` (Windows: `%APPDATA%\Block\goose\data\…`) | sessions: name, folder, tokens, cost, last prompt/reply |
+| Cline, Roo Code, Kilo Code | `~/.cline/data/tasks/taskHistory.json`, `<editor>/User/globalStorage/<extension>/state/taskHistory.json` | tasks: first request, folder, tokens, cost, model (resumed in the editor, not the terminal) |
 | Project folder | `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.github/copilot-instructions.md`, `.mcp.json`, … | agent instruction files, git branch/remote |
 
 Claude's folder names are lossy (`my_app` → `my-app`), so real paths come from `cwd` inside the
 transcripts/history, falling back to matching folders on disk.
+
+Formats for Gemini CLI, OpenCode, Qwen Code, Kimi Code, Goose and Cline were taken from each tool's
+published source or docs, and tested on synthetic data only. Tokens from non-Anthropic models are counted
+but not priced.
 
 ## Test
 
@@ -125,7 +149,10 @@ npm run typecheck
 bin/airecall.js        launcher (runs dist/)
 src/cli.ts             list / show / pick / ui
 src/scan.ts            merge adapters per project, inspect folders
-src/adapters/*.ts      claude, copilot, vscode, codex
+src/adapters/*.ts      one reader per tool (claude, copilot, vscode, codex, gemini, opencode, qwen, kimi, goose, cline)
+tools.json             the tool catalog: names, links, install, start/resume/handoff commands
+src/tools.ts           loads + validates tools.json
+src/handoff.ts         builds and writes .airecall/HANDOFF.md
 src/search.ts          full-text corpus + ranking
 src/store.ts           ~/.airecall session index (survives transcript cleanup; retention + forget/purge)
 src/resume.ts          the single validated builder for resume commands / shell handoff

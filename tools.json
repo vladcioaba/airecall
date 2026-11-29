@@ -1,0 +1,95 @@
+{
+  "$comment": "AI coding tools known to AI Recall. Edit or add an entry and open a pull request; see CONTRIBUTING.md. 'reads': false = shown in Discover only (AI Recall has no session reader for it yet). Commands are argv arrays of plain words; {id} is a validated session id and {prompt} the fixed handoff prompt. 'ansi' is a 256-color code for the terminal badge, 'color' the web badge color.",
+  "tools": {
+    "claude": {
+      "label": "Claude Code", "short": "Claude", "maker": "Anthropic", "badge": "CC", "ansi": 173, "color": "#c8623f",
+      "home": "https://github.com/anthropics/claude-code",
+      "install": { "darwin": "curl -fsSL https://claude.ai/install.sh | bash", "linux": "curl -fsSL https://claude.ai/install.sh | bash", "win32": "irm https://claude.ai/install.ps1 | iex" },
+      "start": ["claude"], "resume": ["claude", "--resume", "{id}"], "continue": ["claude", "--resume"], "prompt": ["claude", "{prompt}"]
+    },
+    "copilot-cli": {
+      "label": "Copilot CLI", "short": "Copilot", "maker": "GitHub", "badge": "GH", "ansi": 75, "color": "#4a8fe0",
+      "home": "https://github.com/github/copilot-cli",
+      "install": { "darwin": "brew install copilot-cli", "linux": "curl -fsSL https://gh.io/copilot-install | bash" },
+      "start": ["copilot"], "resume": ["copilot", "--resume", "{id}"], "continue": ["copilot", "--resume"]
+    },
+    "vscode-copilot": {
+      "label": "VS Code Copilot", "short": "VS Code", "maker": "GitHub", "badge": "VS", "ansi": 39, "color": "#2f80c8",
+      "home": "https://github.com/features/copilot",
+      "install": { "*": "code --install-extension GitHub.copilot-chat" }
+    },
+    "codex": {
+      "label": "Codex", "short": "Codex", "maker": "OpenAI", "badge": "CX", "ansi": 114, "color": "#3a9a6a",
+      "home": "https://github.com/openai/codex",
+      "install": { "*": "npm install -g @openai/codex" },
+      "start": ["codex"], "resume": ["codex", "resume", "{id}"], "continue": ["codex", "resume"], "prompt": ["codex", "{prompt}"]
+    },
+    "gemini": {
+      "label": "Gemini CLI", "short": "Gemini", "maker": "Google", "badge": "GM", "ansi": 69, "color": "#3f6fd8",
+      "home": "https://github.com/google-gemini/gemini-cli",
+      "install": { "*": "npm install -g @google/gemini-cli" },
+      "start": ["gemini"], "resume": ["gemini", "--resume", "{id}"], "continue": ["gemini", "--resume"], "prompt": ["gemini", "-i", "{prompt}"]
+    },
+    "opencode": {
+      "label": "OpenCode", "short": "OpenCode", "maker": "Anomaly (SST)", "badge": "OC", "ansi": 250, "color": "#8a8f98",
+      "home": "https://opencode.ai",
+      "install": { "*": "npm i -g @opencode/cli@latest" },
+      "start": ["opencode"], "resume": ["opencode", "--session", "{id}"], "continue": ["opencode", "--continue"], "prompt": ["opencode", "--prompt", "{prompt}"]
+    },
+    "qwen": {
+      "label": "Qwen Code", "short": "Qwen", "maker": "Alibaba", "badge": "QW", "ansi": 99, "color": "#7b5cd6",
+      "home": "https://github.com/QwenLM/qwen-code",
+      "install": { "*": "npm install -g @qwen-code/qwen-code@latest" },
+      "start": ["qwen"], "resume": ["qwen", "--resume", "{id}"], "continue": ["qwen", "--continue"], "prompt": ["qwen", "-i", "{prompt}"]
+    },
+    "kimi": {
+      "label": "Kimi Code", "short": "Kimi", "maker": "Moonshot AI", "badge": "KM", "ansi": 45, "color": "#1aa6c4",
+      "home": "https://github.com/MoonshotAI/kimi-code",
+      "install": { "darwin": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", "linux": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", "win32": "irm https://code.kimi.com/kimi-code/install.ps1 | iex" },
+      "start": ["kimi"], "resume": ["kimi", "--session", "{id}"], "continue": ["kimi", "--continue"]
+    },
+    "goose": {
+      "label": "Goose", "short": "Goose", "maker": "AAIF (Block)", "badge": "GS", "ansi": 180, "color": "#b08a52",
+      "home": "https://github.com/aaif-goose/goose",
+      "install": { "darwin": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash", "linux": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash" },
+      "start": ["goose", "session"], "resume": ["goose", "session", "--resume", "--session-id", "{id}"], "continue": ["goose", "session", "--resume"]
+    },
+    "cline": {
+      "label": "Cline", "short": "Cline", "maker": "Cline", "badge": "CL", "ansi": 252, "color": "#6b7280",
+      "home": "https://github.com/cline/cline",
+      "install": { "*": "code --install-extension saoudrizwan.claude-dev" }
+    },
+    "roo": {
+      "label": "Roo Code", "short": "Roo", "maker": "Roo Code (archived)", "badge": "RO", "ansi": 210, "color": "#d6655f",
+      "home": "https://github.com/RooCodeInc/Roo-Code",
+      "install": { "*": "code --install-extension rooveterinaryinc.roo-cline" }
+    },
+    "kilo": {
+      "label": "Kilo Code", "short": "Kilo", "maker": "Kilo", "badge": "KI", "ansi": 220, "color": "#c9a400",
+      "home": "https://github.com/Kilo-Org/kilocode",
+      "install": { "*": "code --install-extension kilocode.kilo-code" }
+    },
+    "crush": {
+      "label": "Crush", "short": "Crush", "maker": "Charm", "badge": "CR", "ansi": 213, "color": "#d65fc8", "reads": false,
+      "home": "https://github.com/charmbracelet/crush",
+      "install": { "*": "npm install -g @charmland/crush" },
+      "start": ["crush"]
+    },
+    "vibe": {
+      "label": "Mistral Vibe", "short": "Vibe", "maker": "Mistral AI", "badge": "MV", "ansi": 208, "color": "#e8781e", "reads": false,
+      "home": "https://github.com/mistralai/mistral-vibe",
+      "install": { "*": "uv tool install --python 3.14 mistral-vibe" },
+      "start": ["vibe"]
+    },
+    "aider": {
+      "label": "Aider", "short": "Aider", "maker": "Aider AI", "badge": "AD", "ansi": 150, "color": "#6f9e4f", "reads": false,
+      "home": "https://aider.chat/",
+      "install": { "*": "python -m pip install aider-install" },
+      "start": ["aider"]
+    },
+    "amazon-q": {
+      "label": "Amazon Q Developer CLI", "short": "Amazon Q", "maker": "AWS", "badge": "AQ", "ansi": 214, "color": "#e09a1a", "reads": false,
+      "home": "https://github.com/aws/amazon-q-developer-cli"
+    }
+  }
+}

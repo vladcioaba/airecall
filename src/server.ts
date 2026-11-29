@@ -2,9 +2,12 @@ import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resumeArgv, resumeCommand, validSessionId } from './resume.ts';
+import { resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
+import { buildHandoff, writeHandoff } from './handoff.ts';
+import { TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { computeStats } from './stats.ts';
@@ -68,10 +71,14 @@ export interface ServerOptions {
   pick?: boolean;
 }
 
+/** What the picker hands back to the terminal: resume a session, or start a tool fresh / with a handoff. */
 export interface Choice {
-  project: Project;
+  path: string;
+  project?: Project;
+  kind: 'resume' | 'start';
   sessionId?: string;
   tool?: Tool;
+  handoff?: boolean;
 }
 
 class HttpError extends Error {
@@ -136,7 +143,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
     const route = `${req.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/config':
-        return json(res, { pick: !!opts.pick, version: version() });
+        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi() });
       case 'POST /api/ping':
         return json(res, { ok: true });
       case 'POST /api/choose': {
@@ -153,7 +160,48 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (!resumeCommand(p.path, s?.tool, s?.id)) throw new HttpError(400, 'unsafe path');
         done = true;
         json(res, { ok: true });
-        resolveChoice({ project: p, sessionId: s?.id, tool: s?.tool });
+        resolveChoice({ path: p.path, project: p, kind: 'resume', sessionId: s?.id, tool: s?.tool });
+        return;
+      }
+      case 'POST /api/pick-folder': {
+        // native folder dialog on the user's own desktop; returns the chosen path (or nothing)
+        const chosen = await pickFolder();
+        return json(res, chosen === undefined ? { unsupported: true } : chosen ? { path: chosen } : { cancelled: true });
+      }
+      case 'POST /api/launch': {
+        // "New project" (start a tool in any folder) or "Continue in…" (handoff to another tool)
+        const body = await readJsonBody(req);
+        if (!isTool(body.tool) || !TOOLS[body.tool]!.start) throw new HttpError(400, 'unknown tool');
+        if (body.where !== 'here' && body.where !== 'window') throw new HttpError(400, 'bad where');
+        if (body.where === 'here' && (!opts.pick || done)) throw new HttpError(400, '"here" needs the picker');
+        let dir: string, project: Project | undefined, handoff = false;
+        if (body.action === 'new') {
+          const raw = typeof body.path === 'string' ? body.path.trim() : '';
+          dir = raw ? path.resolve(raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(os.homedir(), raw.slice(1)) : raw) : '';
+          if (!validPath(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new HttpError(400, 'not a folder');
+        } else if (body.action === 'handoff') {
+          const scan = await getScan();
+          project = scan.projects.find((x) => x.id === body.id);
+          if (!project || !project.exists) throw new HttpError(404, 'unknown project');
+          const from = body.sessionId === undefined ? undefined : project.sessions.find((x) => x.id === body.sessionId);
+          if (body.sessionId !== undefined && !from) throw new HttpError(400, 'bad session');
+          dir = project.path;
+          try {
+            writeHandoff(dir, buildHandoff(project, from, body.tool));
+          } catch (e) {
+            throw new HttpError(400, `could not write the handoff file: ${(e as Error).message}`);
+          }
+          handoff = true;
+        } else throw new HttpError(400, 'bad action');
+        if (isBundle(dir)) throw new HttpError(400, 'refusing to open an application bundle');
+        const argv = startArgv(body.tool, handoff)!;
+        if (body.where === 'window') {
+          openTerminal(dir, argv);
+          return json(res, { ok: true, prompted: !handoff || !!TOOLS[body.tool]!.prompt });
+        }
+        done = true;
+        json(res, { ok: true, prompted: !handoff || !!TOOLS[body.tool]!.prompt });
+        resolveChoice({ path: dir, project, kind: 'start', tool: body.tool, handoff });
         return;
       }
       case 'POST /api/close': {
@@ -198,7 +246,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
             s = p.sessions.find((x) => x.id === body.sessionId);
             if (!s || s.archived || !validSessionId(s.id)) throw new HttpError(400, 'bad session');
           }
-          openTerminal(p.path, s?.tool, s?.id);
+          openTerminal(p.path, resumeArgv(s?.tool, s?.id));
         } else openWith(body.app, p.path);
         return json(res, { ok: true });
       }
@@ -276,13 +324,37 @@ function isBundle(p: string): boolean {
  * Windows/Linux: the path only travels as cwd; the command is fixed words + a validated id.
  * Without a session (or if scripting is refused) it opens a plain shell in the folder.
  */
-function openTerminal(target: string, tool?: Tool, sessionId?: string): void {
+/** Tool catalog for the web page: what each tool is, whether it's installed, how to get it. */
+function catalogForUi() {
+  return Object.values(TOOLS).map((t) => ({
+    id: t.id, label: t.label, short: t.short, maker: t.maker, color: t.color, home: t.home, reads: t.reads,
+    install: t.install?.[process.platform as 'darwin' | 'linux' | 'win32'] ?? t.install?.['*'],
+    canStart: !!t.start, canPrompt: !!t.prompt, canResume: !!t.resume,
+    installed: t.start ? onPath(t.start[0]!) : undefined,
+  }));
+}
+
+/** Native "choose folder" dialog. undefined = no dialog available here, '' = cancelled. */
+function pickFolder(): Promise<string | undefined> {
+  const run = (cmd: string, args: string[]) =>
+    new Promise<string | undefined>((resolve) => {
+      execFile(cmd, args, { timeout: 5 * 60_000, windowsHide: true }, (err, stdout) => {
+        if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') return resolve(undefined);
+        resolve(err ? '' : String(stdout).trim().replace(/[\\/]$/, '') || '');
+      });
+    });
+  if (process.platform === 'darwin') return run('osascript', ['-e', 'POSIX path of (choose folder with prompt "Choose a project folder")']);
+  if (process.platform === 'win32')
+    return run('powershell', ['-NoProfile', '-STA', '-Command', "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose a project folder'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"]);
+  return run('zenity', ['--file-selection', '--directory', '--title=Choose a project folder']).then((r) => (r === undefined ? run('kdialog', ['--getexistingdirectory']) : r));
+}
+
+function openTerminal(target: string, argv?: string[]): void {
   const quiet = () => {};
-  const argv = resumeArgv(tool, sessionId);
   if (process.platform === 'darwin') {
     const plain = () => void execFile('open', ['-a', 'Terminal', target], quiet);
-    const cmd = argv && resumeCommand(target, tool, sessionId, 'darwin');
-    if (!cmd) return plain();
+    if (!argv || !validPath(target, 'darwin')) return plain();
+    const cmd = `cd ${shq(target)} && ${argv.map((a) => (/^[A-Za-z0-9._/:@-]+$/.test(a) ? a : shq(a))).join(' ')}`;
     const iterm = process.env.TERM_PROGRAM === 'iTerm.app';
     const script = iterm
       ? ['on run argv', 'tell application "iTerm"', 'activate', 'set w to (create window with default profile)', 'tell current session of w to write text (item 1 of argv)', 'end tell', 'end run']
@@ -292,9 +364,10 @@ function openTerminal(target: string, tool?: Tool, sessionId?: string): void {
     return;
   }
   if (process.platform === 'win32') {
-    const run = argv ? ['powershell', '-NoExit', '-Command', ...argv] : [];
+    const line = argv && windowsLine(argv, "'"); // catalog words + validated id/prompt only
+    const run = line ? ['powershell', '-NoExit', '-Command', line] : [];
     const ps = () =>
-      spawn('cmd', ['/c', 'start', '""', 'powershell', '-NoExit', ...(argv ? ['-Command', ...argv] : [])], { cwd: target, detached: true, stdio: 'ignore', windowsVerbatimArguments: true })
+      spawn('cmd', ['/c', 'start', '""', 'powershell', '-NoExit', ...(line ? ['-Command', `"${line}"`] : [])], { cwd: target, detached: true, stdio: 'ignore', windowsVerbatimArguments: true })
         .on('error', quiet)
         .unref();
     // Windows Terminal: `-d .` = its own cwd, so the path never enters wt's command line

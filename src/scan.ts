@@ -4,6 +4,12 @@ import path from 'node:path';
 import { scanClaude } from './adapters/claude.ts';
 import { scanCodex } from './adapters/codex.ts';
 import { scanCopilotCli } from './adapters/copilot.ts';
+import { scanGemini } from './adapters/gemini.ts';
+import { scanOpencode } from './adapters/opencode.ts';
+import { scanQwen } from './adapters/qwen.ts';
+import { scanKimi } from './adapters/kimi.ts';
+import { scanGoose } from './adapters/goose.ts';
+import { scanCline } from './adapters/cline.ts';
 import { scanVscode } from './adapters/vscode.ts';
 import { buildDocs, type Doc } from './search.ts';
 import { bestCost, sessionCost } from './stats.ts';
@@ -40,6 +46,12 @@ export async function scanAll(): Promise<ScanResult> {
     ['copilot-cli', scanCopilotCli],
     ['vscode-copilot', scanVscode],
     ['codex', scanCodex],
+    ['gemini', scanGemini],
+    ['opencode', scanOpencode],
+    ['qwen', scanQwen],
+    ['kimi', scanKimi],
+    ['goose', scanGoose],
+    ['cline', scanCline],
   ];
   const results = await Promise.all(
     adapters.map(async ([name, fn]) => {

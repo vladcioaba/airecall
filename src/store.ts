@@ -1,3 +1,4 @@
+import { isTool } from './tools.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -79,7 +80,7 @@ function safeDir(create: boolean): boolean {
 function sanitize(e: any): Entry | undefined {
   const s = e?.session;
   if (!s || typeof e.path !== 'string' || !validSessionId(s.id)) return undefined;
-  if (!['claude', 'copilot-cli', 'vscode-copilot', 'codex'].includes(s.tool)) return undefined;
+  if (!isTool(s.tool)) return undefined;
   const { firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, title, ...rest } = s;
   void firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived;
   return { path: e.path, seenAt: Number(e.seenAt) || 0, session: { ...rest, title: text(title) } };

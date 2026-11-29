@@ -25,8 +25,8 @@ async function api(url, init = {}) {
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-const TOOL_LABEL = { claude: 'Claude Code', 'copilot-cli': 'Copilot CLI', 'vscode-copilot': 'VS Code Copilot', codex: 'Codex' };
-const TOOL_SHORT = { claude: 'Claude', 'copilot-cli': 'Copilot', 'vscode-copilot': 'VS Code', codex: 'Codex' };
+const TOOL_LABEL = { claude: 'Claude Code', 'copilot-cli': 'Copilot CLI', 'vscode-copilot': 'VS Code Copilot', codex: 'Codex', gemini: 'Gemini CLI' };
+const TOOL_SHORT = { claude: 'Claude', 'copilot-cli': 'Copilot', 'vscode-copilot': 'VS Code', codex: 'Codex', gemini: 'Gemini' };
 
 const state = {
   projects: [],
@@ -67,7 +67,10 @@ async function load(refresh = false) {
     renderList();
     const [hid, htab] = decodeURIComponent(location.hash.slice(1)).split('/');
     if (hid === 'stats') showStats(Number(htab) || 0);
+    else if (hid === 'discover' && !refresh) showDiscover();
+    else if (hid === 'new' && !refresh) showNewProject();
     else {
+      if (hid === 'handoff' && htab && !refresh) { state.tab = 'overview'; select(htab, false).then?.(() => showHandoff(state.detail)); return; }
       if (htab) state.tab = htab;
       if (hid && state.projects.some((p) => p.id === hid)) select(hid, false);
       else if (state.selected) select(state.selected, false);
@@ -102,6 +105,7 @@ const FILTERS = [
   { id: 'copilot-cli', label: 'Copilot CLI', test: (p) => p.tools.includes('copilot-cli') },
   { id: 'vscode-copilot', label: 'VS Code', test: (p) => p.tools.includes('vscode-copilot') },
   { id: 'codex', label: 'Codex', test: (p) => p.tools.includes('codex') },
+  { id: 'gemini', label: 'Gemini CLI', test: (p) => p.tools.includes('gemini') },
   { id: 'missing', label: 'folder missing', test: (p) => !p.exists },
 ];
 
@@ -209,6 +213,7 @@ function renderDetail() {
           ? `<button class="btn primary" data-act="choose" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Close this page and resume the latest session in the terminal you started airecall from (Enter)' : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${latest(p) ? 'Resume here ↵' : 'Open here ↵'}</button>`
           : `<button class="btn primary" data-act="copy-resume" ${p.resume ? '' : 'disabled'} title="cd into folder and resume a Claude session">Copy resume cmd</button>`}
         <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Open a new terminal window and resume the latest session there' : 'Open a new terminal window in this folder'}">New window</button>
+        <button class="btn" data-act="handoff" ${p.exists && p.sessions.length ? '' : 'disabled'} title="Write a handoff summary and continue this work in another AI tool">Continue in…</button>
         <button class="btn" data-act="open" data-app="vscode" ${p.exists ? '' : 'disabled'}>VS Code</button>
         <button class="btn" data-act="open" data-app="folder" ${p.exists ? '' : 'disabled'}>Folder</button>
       </div>
@@ -620,6 +625,9 @@ $('#detail').addEventListener('click', async (e) => {
     case 'back':
       document.querySelector('.app').classList.remove('has-detail');
       break;
+    case 'handoff':
+      showHandoff(p, b.dataset.session || undefined);
+      break;
     case 'choose':
       choose(p, b.dataset.session || undefined);
       break;
@@ -667,14 +675,109 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/** Tool catalog from tools.json (via /api/config): labels, badge colors, filter chips. */
+function applyCatalog(tools) {
+  state.tools = tools.filter((t) => /^[a-z][a-z0-9-]*$/.test(t.id) && /^#[0-9a-fA-F]{6}$/.test(t.color));
+  for (const t of state.tools) {
+    TOOL_LABEL[t.id] = t.label;
+    TOOL_SHORT[t.id] = t.short;
+  }
+  const style = document.createElement('style');
+  style.textContent = state.tools.map((t) => `.badge.${t.id}{--c:${t.color}}`).join('\n');
+  document.head.append(style);
+  // chips: running, memory, one per tool in the catalog (shown only when a project uses it), missing
+  const keep = FILTERS.filter((f) => f.id === 'running' || f.id === 'memory');
+  const missing = FILTERS.filter((f) => f.id === 'missing');
+  const toolChips = state.tools.filter((t) => t.reads).map((t) => ({ id: t.id, label: t.label, test: (p) => p.tools.includes(t.id) }));
+  FILTERS.splice(0, FILTERS.length, ...keep, ...toolChips, ...missing);
+}
+
+// ---------- modal: Discover / New project / Continue in ----------
+function openModal(html) {
+  $('#modal .modal-card').innerHTML = html;
+  $('#modal').hidden = false;
+  const card = $('#modal .modal-card');
+  (card.querySelector('input') ?? card.querySelector('button.primary') ?? card.querySelector('button'))?.focus();
+}
+function closeModal() { $('#modal').hidden = true; $('#modal .modal-card').innerHTML = ''; }
+
+function showDiscover() {
+  const tools = [...(state.tools ?? [])].sort((a, b) => (b.installed === true) - (a.installed === true) || b.reads - a.reads || a.label.localeCompare(b.label));
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Discover AI coding tools</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="muted small">AI Recall finds sessions from the tools marked “read”. To install one, copy its official command and run it in your terminal: AI Recall never installs anything itself. Missing a tool? Add a line to <code>tools.json</code> in the AI Recall repo.</p>
+    <div class="disc-grid">${tools.map((t) => `
+      <div class="card disc">
+        <div class="disc-top"><span class="badge ${esc(t.id)}">${esc(t.short)}</span><b>${esc(t.label)}</b></div>
+        <div class="s-sub">${esc(t.maker)} · ${t.reads ? 'sessions read by AI Recall' : 'not read yet'}${t.installed === true ? ' · <span class="ok-text">installed</span>' : t.installed === false ? ' · not installed' : ''}</div>
+        ${t.install ? `<code class="disc-cmd" title="${esc(t.install)}">${esc(t.install)}</code>` : ''}
+        <div class="disc-btns">
+          <a class="btn small" href="${esc(t.home)}" target="_blank" rel="noopener noreferrer">Website ↗</a>
+          ${t.install ? `<button class="btn small" data-act="copy" data-text="${esc(t.install)}">Copy install command</button>` : ''}
+        </div>
+      </div>`).join('')}
+    </div>`);
+}
+
+function toolOptions(selected) {
+  const tools = (state.tools ?? []).filter((t) => t.canStart).sort((a, b) => (b.installed === true) - (a.installed === true) || a.label.localeCompare(b.label));
+  return tools.map((t) => `<option value="${esc(t.id)}" ${t.id === selected ? 'selected' : ''}>${esc(t.label)}${t.installed === false ? ' (not installed)' : ''}</option>`).join('');
+}
+
+function showNewProject() {
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">New project</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <label class="field">Folder
+      <div class="row"><input id="np-path" type="text" placeholder="${state.platform === 'win32' ? 'C:\\Users\\you\\code\\project' : '/Users/you/code/project'}" autocomplete="off" spellcheck="false"><button class="btn" data-act="np-browse">Choose…</button></div>
+    </label>
+    <label class="field">Tool <select id="np-tool">${toolOptions('claude')}</select></label>
+    <p class="muted small">Starts a fresh session of the tool in that folder.${state.pick ? ' “Start here” uses the terminal you ran airecall from.' : ''}</p>
+    <div class="modal-actions">
+      ${state.pick ? '<button class="btn primary" data-act="np-go" data-where="here">Start here ↵</button>' : ''}
+      <button class="btn ${state.pick ? '' : 'primary'}" data-act="np-go" data-where="window">New window</button>
+    </div>`);
+}
+
+function showHandoff(p, sessionId) {
+  const s = (sessionId && p.sessions.find((x) => x.id === sessionId)) || p.sessions[0];
+  const tools = (state.tools ?? []).filter((t) => t.canStart).sort((a, b) => (b.installed === true) - (a.installed === true) || a.label.localeCompare(b.label));
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Continue in another tool</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="small">AI Recall writes <code>.airecall/HANDOFF.md</code> in <b>${esc(p.name)}</b>: the last request and reply${s ? ` from “${esc(s.title ?? s.id)}” (${esc(TOOL_LABEL[s.tool] ?? s.tool)})` : ''}, recent prompts, plans, memory and links to the full transcripts. Then it starts the tool you pick and asks it to read that file first.</p>
+    <p class="muted small">The file sits in a <code>.airecall</code> folder with its own <code>.gitignore</code>, so git ignores it.</p>
+    <div class="handoff-list">${tools.map((t) => `
+      <div class="handoff-row">
+        <span class="badge ${esc(t.id)}">${esc(t.short)}</span><span class="rr-main">${esc(t.label)}${t.installed === false ? ' <span class="muted small">not installed</span>' : ''}${t.canPrompt ? '' : ' <span class="muted small">· type “read .airecall/HANDOFF.md” once it opens</span>'}</span>
+        ${state.pick ? `<button class="btn small" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(s?.id ?? '')}" data-where="here">Here</button>` : ''}
+        <button class="btn small" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(s?.id ?? '')}" data-where="window">New window</button>
+      </div>`).join('')}
+    </div>`);
+}
+
+async function launch(body, label) {
+  const r = await api('/api/launch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+  if (!r?.ok) {
+    const msg = r ? (await r.json().catch(() => ({}))).error : '';
+    return toast(msg ? `Could not start: ${msg}` : 'Could not start');
+  }
+  const res = await r.json();
+  closeModal();
+  if (body.where === 'here') {
+    document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
+    setTimeout(() => window.close(), 400);
+  } else toast(res.prompted ? `Opening ${label} in a new window…` : `Opening ${label}: ask it to read .airecall/HANDOFF.md`);
+}
+
 async function initPick() {
   try {
     const cfg = await (await api('/api/config')).json();
     state.pick = !!cfg.pick;
+    state.platform = cfg.platform;
     if (typeof cfg.version === 'string') {
       $('#ver').textContent = 'v' + cfg.version;
       document.title = `Walshard AI Recall v${cfg.version}`;
     }
+    if (Array.isArray(cfg.tools)) applyCatalog(cfg.tools);
   } catch {}
   if (!state.pick) return;
   document.body.classList.add('pick-mode');
@@ -705,3 +808,36 @@ initPick().then(load).then(() => {
   const q = new URLSearchParams(location.search).get('q');
   if (q) { $('#q').value = q; onQuery(q); }
 });
+
+// modal actions (outside #detail)
+$('#new-btn').addEventListener('click', showNewProject);
+$('#discover-btn').addEventListener('click', showDiscover);
+$('#modal').addEventListener('click', async (e) => {
+  if (e.target === $('#modal')) return closeModal();
+  const b = e.target.closest('[data-act]');
+  if (!b || b.disabled) return;
+  switch (b.dataset.act) {
+    case 'close-modal':
+      return closeModal();
+    case 'copy':
+      return copy(b.dataset.text);
+    case 'np-browse': {
+      b.disabled = true;
+      const r = await api('/api/pick-folder', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null);
+      b.disabled = false;
+      const d = r?.ok ? await r.json() : {};
+      if (d.path) $('#np-path').value = d.path;
+      else if (d.unsupported) toast('No folder dialog on this system: type or paste the path');
+      return;
+    }
+    case 'np-go': {
+      const pathVal = $('#np-path').value.trim();
+      if (!pathVal) return toast('Choose a folder first');
+      const tool = $('#np-tool').value;
+      return launch({ action: 'new', path: pathVal, tool, where: b.dataset.where }, TOOL_LABEL[tool] ?? tool);
+    }
+    case 'ho-go':
+      return launch({ action: 'handoff', id: state.detail.id, sessionId: b.dataset.session || undefined, tool: b.dataset.tool, where: b.dataset.where }, TOOL_LABEL[b.dataset.tool] ?? b.dataset.tool);
+  }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
