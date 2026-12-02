@@ -183,13 +183,19 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         // "New project" (start a tool in any folder) or "Continue in…" (handoff to another tool)
         const body = await readJsonBody(req);
         if (!isTool(body.tool) || !TOOLS[body.tool]!.start) throw new HttpError(400, 'unknown tool');
+        if (!onPath(TOOLS[body.tool]!.start![0]!)) throw new HttpError(400, `${TOOLS[body.tool]!.label} is not installed (${TOOLS[body.tool]!.start![0]} is not on PATH)`);
         if (body.where !== 'here' && body.where !== 'window') throw new HttpError(400, 'bad where');
         if (body.where === 'here' && (!opts.pick || done)) throw new HttpError(400, '"here" needs the picker');
         let dir: string, project: Project | undefined, handoff = false, prompt: string | undefined;
         if (body.action === 'new') {
-          const raw = typeof body.path === 'string' ? body.path.trim() : '';
-          dir = raw ? path.resolve(raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(os.homedir(), raw.slice(1)) : raw) : '';
-          if (!validPath(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new HttpError(400, 'not a folder');
+          // Explorer's "Copy as path" and macOS "Copy as Pathname" in some shells wrap the path in quotes
+          const raw = typeof body.path === 'string' ? body.path.trim().replace(/^(["'])(.*)\1$/s, '$2').trim() : '';
+          if (!raw) throw new HttpError(400, 'choose a folder first');
+          dir = path.resolve(raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(os.homedir(), raw.slice(1)) : raw);
+          if (!validPath(dir)) throw new HttpError(400, 'not a valid folder path');
+          const st = fs.statSync(dir, { throwIfNoEntry: false });
+          if (!st) throw new HttpError(400, `${dir} does not exist (create the folder first)`);
+          if (!st.isDirectory()) throw new HttpError(400, `${dir} is not a folder`);
         } else if (body.action === 'handoff') {
           const scan = await getScan();
           project = scan.projects.find((x) => x.id === body.id);
@@ -396,16 +402,26 @@ function catalogForUi() {
 
 /** Native "choose folder" dialog. undefined = no dialog available here, '' = cancelled. */
 function pickFolder(): Promise<string | undefined> {
-  const run = (cmd: string, args: string[]) =>
+  const run = (cmd: string, args: string[], windowsHide = true) =>
     new Promise<string | undefined>((resolve) => {
-      execFile(cmd, args, { timeout: 5 * 60_000, windowsHide: true }, (err, stdout) => {
+      execFile(cmd, args, { timeout: 5 * 60_000, windowsHide }, (err, stdout) => {
         if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') return resolve(undefined);
         resolve(err ? '' : String(stdout).trim().replace(/[\\/]$/, '') || '');
       });
     });
   if (process.platform === 'darwin') return run('osascript', ['-e', 'POSIX path of (choose folder with prompt "Choose a project folder")']);
   if (process.platform === 'win32')
-    return run('powershell', ['-NoProfile', '-STA', '-Command', "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose a project folder'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"]);
+    // windowsHide would hand the dialog SW_HIDE (first window of the process), and an unowned dialog
+    // opens behind the browser; a hidden TopMost owner form keeps it in front. PowerShell shares
+    // airecall's console, so no extra window appears.
+    return run('powershell', ['-NoProfile', '-STA', '-Command', [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$o = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+      "$d.Description = 'Choose a project folder'",
+      "if ($d.ShowDialog($o) -eq 'OK') { $d.SelectedPath }",
+      '$o.Dispose()',
+    ].join('; ')], false);
   return run('zenity', ['--file-selection', '--directory', '--title=Choose a project folder']).then((r) => (r === undefined ? run('kdialog', ['--getexistingdirectory']) : r));
 }
 

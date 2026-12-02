@@ -341,6 +341,9 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .handoff-list { display: grid; gap: 2px; margin-top: 10px; }
 .handoff-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
 .handoff-row:last-child { border-bottom: 0; }
+.not-installed { margin-top: 12px; }
+.not-installed summary { cursor: pointer; padding: 4px 0; }
+.not-installed .handoff-row { opacity: 0.85; }
 .sum-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 2px; }
 .sum-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .sum-dates .field { margin: 8px 0; }

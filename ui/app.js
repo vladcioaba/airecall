@@ -58,6 +58,8 @@ async function load(refresh = false) {
   // returns after the project list is rendered
   $('#refresh').classList.add('spin');
   try {
+    // a rescan also re-checks which AI CLIs are installed (PATH is read on each /api/config)
+    if (refresh) await api('/api/config').then((r) => r.json()).then((c) => Array.isArray(c.tools) && applyCatalog(c.tools)).catch(() => {});
     const r = await api('/api/projects' + (refresh ? '?refresh=1' : ''));
     const data = await r.json();
     state.projects = data.projects;
@@ -874,9 +876,9 @@ function applyCatalog(tools) {
     TOOL_LABEL[t.id] = t.label;
     TOOL_SHORT[t.id] = t.short;
   }
-  const style = document.createElement('style');
+  // one <style> for the badge colors, replaced (not added again) when a rescan reloads the catalog
+  const style = document.getElementById('tool-colors') ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: 'tool-colors' }));
   style.textContent = state.tools.map((t) => `.badge.${t.id}{--c:${t.color}}`).join('\n');
-  document.head.append(style);
   // chips: running, memory, one per tool in the catalog (shown only when a project uses it), missing
   const keep = FILTERS.filter((f) => f.id === 'running' || f.id === 'memory');
   const missing = FILTERS.filter((f) => f.id === 'missing');
@@ -911,9 +913,32 @@ function showDiscover() {
     </div>`);
 }
 
+/** Tools that can start a session: `ready` are on PATH (or can't be checked), `missing` are not. */
+function startTools() {
+  const all = (state.tools ?? []).filter((t) => t.canStart).sort((a, b) => a.label.localeCompare(b.label));
+  return { ready: all.filter((t) => t.installed !== false), missing: all.filter((t) => t.installed === false) };
+}
+
+/** Collapsed list of the tools that aren't installed, with their install commands to copy. */
+function missingTools(missing, open = false) {
+  if (!missing.length) return '';
+  return `<details class="not-installed"${open ? ' open' : ''}><summary class="muted small">Not installed here (${missing.length}): ${esc(missing.map((t) => t.label).join(', '))}</summary>
+    <div class="handoff-list">${missing.map((t) => `
+      <div class="handoff-row">
+        <span class="badge ${esc(t.id)}">${esc(t.short)}</span><span class="rr-main">${esc(t.label)}</span>
+        ${t.install ? `<button class="btn small" data-act="copy" data-text="${esc(t.install)}" title="${esc(t.install)}">Copy install command</button>` : ''}
+        <a class="btn small" href="${esc(t.home)}" target="_blank" rel="noopener noreferrer">Website ↗</a>
+      </div>`).join('')}
+    </div>
+    <p class="muted small">Install one in your terminal, then press ↻ (Rescan) so AI Recall sees it.</p>
+  </details>`;
+}
+
 function toolOptions(selected) {
-  const tools = (state.tools ?? []).filter((t) => t.canStart).sort((a, b) => (b.installed === true) - (a.installed === true) || a.label.localeCompare(b.label));
-  return tools.map((t) => `<option value="${esc(t.id)}" ${t.id === selected ? 'selected' : ''}>${esc(t.label)}${t.installed === false ? ' (not installed)' : ''}</option>`).join('');
+  const { ready } = startTools();
+  if (!ready.length) return '<option value="" disabled selected>No AI coding CLI found on PATH</option>';
+  const sel = ready.some((t) => t.id === selected) ? selected : ready[0].id;
+  return ready.map((t) => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
 }
 
 function showNewProject() {
@@ -923,6 +948,7 @@ function showNewProject() {
       <div class="row"><input id="np-path" type="text" placeholder="${state.platform === 'win32' ? 'C:\\Users\\you\\code\\project' : '/Users/you/code/project'}" autocomplete="off" spellcheck="false"><button class="btn" data-act="np-browse">Choose…</button></div>
     </label>
     <label class="field">Tool <select id="np-tool">${toolOptions('claude')}</select></label>
+    ${missingTools(startTools().missing, !startTools().ready.length)}
     <p class="muted small">Starts a fresh session of the tool in that folder.${state.pick ? ' “Start here” uses the terminal you ran airecall from.' : ''}</p>
     <div class="modal-actions">
       ${state.pick ? '<button class="btn primary" data-act="np-go" data-where="here">Start here ↵</button>' : ''}
@@ -932,18 +958,19 @@ function showNewProject() {
 
 function showHandoff(p, sessionId) {
   const s = (sessionId && p.sessions.find((x) => x.id === sessionId)) || p.sessions[0];
-  const tools = (state.tools ?? []).filter((t) => t.canStart).sort((a, b) => (b.installed === true) - (a.installed === true) || a.label.localeCompare(b.label));
+  const { ready: tools, missing } = startTools();
   openModal(`
     <header class="modal-head"><h2 id="modal-title">Continue in another tool</h2><button class="btn small" data-act="close-modal">Close</button></header>
     <p class="small">AI Recall writes <code>.airecall/HANDOFF.md</code> in <b>${esc(p.name)}</b>: the last request and reply${s ? ` from “${esc(s.title ?? s.id)}” (${esc(TOOL_LABEL[s.tool] ?? s.tool)})` : ''}, recent prompts, plans, memory and links to the full transcripts. Then it starts the tool you pick and asks it to read that file first.</p>
     <p class="muted small">The file sits in a <code>.airecall</code> folder with its own <code>.gitignore</code>, so git ignores it.</p>
     <div class="handoff-list">${tools.map((t) => `
       <div class="handoff-row">
-        <span class="badge ${esc(t.id)}">${esc(t.short)}</span><span class="rr-main">${esc(t.label)}${t.installed === false ? ' <span class="muted small">not installed</span>' : ''}${t.canPrompt ? '' : ' <span class="muted small">· type “read .airecall/HANDOFF.md” once it opens</span>'}</span>
+        <span class="badge ${esc(t.id)}">${esc(t.short)}</span><span class="rr-main">${esc(t.label)}${t.canPrompt ? '' : ' <span class="muted small">· type “read .airecall/HANDOFF.md” once it opens</span>'}</span>
         ${state.pick ? `<button class="btn small" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(s?.id ?? '')}" data-where="here">Here</button>` : ''}
         <button class="btn small" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(s?.id ?? '')}" data-where="window">New window</button>
-      </div>`).join('')}
-    </div>`);
+      </div>`).join('') || '<p class="muted small">No AI coding CLI found on PATH.</p>'}
+    </div>
+    ${missingTools(missing, !tools.length)}`);
 }
 
 // ---------- Summarize: an AI tool reads `airecall history` for a date range ----------
@@ -981,9 +1008,9 @@ function presetRange(k) {
 }
 
 function showSummary() {
-  const tools = (state.tools ?? []).filter((t) => t.canStart)
-    .sort((a, b) => (b.installed === true) - (a.installed === true) || b.canPrompt - a.canPrompt || a.label.localeCompare(b.label));
-  const pick = tools.find((t) => t.canPrompt && t.installed !== false) ?? tools[0];
+  const { ready, missing } = startTools();
+  const tools = [...ready].sort((a, b) => b.canPrompt - a.canPrompt || a.label.localeCompare(b.label));
+  const pick = tools.find((t) => t.canPrompt) ?? tools[0];
   const [from, to] = presetRange('7d');
   openModal(`
     <header class="modal-head"><h2 id="modal-title">Summarize your work</h2><button class="btn small" data-act="close-modal">Close</button></header>
@@ -994,7 +1021,8 @@ function showSummary() {
       <label class="field">To <input id="sum-to" type="date" value="${to}" max="${ymd(new Date())}"></label>
     </div>
     <div id="sum-info" class="sum-info muted small">Loading…</div>
-    <label class="field">Tool <select id="sum-tool">${tools.map((t) => `<option value="${esc(t.id)}" ${t === pick ? 'selected' : ''}>${esc(t.label)}${t.installed === false ? ' (not installed)' : t.canPrompt ? '' : ' (paste the prompt)'}</option>`).join('')}</select></label>
+    <label class="field">Tool <select id="sum-tool">${tools.map((t) => `<option value="${esc(t.id)}" ${t === pick ? 'selected' : ''}>${esc(t.label)}${t.canPrompt ? '' : ' (paste the prompt)'}</option>`).join('') || '<option value="" disabled selected>No AI coding CLI found on PATH</option>'}</select></label>
+    ${missingTools(missing)}
     <div class="modal-actions">
       <button class="btn" data-act="sum-copy" data-what="markdown" title="The same markdown the tool reads, to paste anywhere">Copy history</button>
       <button class="btn" data-act="sum-copy" data-what="prompt" title="Paste into an agent that is already running">Copy prompt</button>
@@ -1147,12 +1175,19 @@ $('#modal').addEventListener('click', async (e) => {
     case 'copy':
       return copy(b.dataset.text);
     case 'np-browse': {
+      const label = b.textContent;
       b.disabled = true;
+      b.textContent = 'Waiting…';
+      toast(`Folder dialog opened: if you don't see it, look behind this window or in the ${state.platform === 'darwin' ? 'Dock' : 'taskbar'}`);
       const r = await api('/api/pick-folder', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null);
       b.disabled = false;
-      const d = r?.ok ? await r.json() : {};
-      if (d.path) $('#np-path').value = d.path;
+      b.textContent = label;
+      if (!r) return pickerGone();
+      if (!r.ok) return toast(`Folder dialog failed: ${(await errText(r)) || r.status}. Type or paste the path`);
+      const d = await r.json();
+      if (d.path) { $('#np-path').value = d.path; $('#toast').classList.remove('show'); }
       else if (d.unsupported) toast('No folder dialog on this system: type or paste the path');
+      else toast('No folder chosen');
       return;
     }
     case 'np-go': {
