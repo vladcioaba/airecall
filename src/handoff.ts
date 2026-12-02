@@ -34,6 +34,9 @@ export function buildHandoff(p: Project, from?: Session, to?: string): string {
     if (s.title) out.push(`- Title: ${s.title}`);
     if (s.branch) out.push(`- Branch: \`${s.branch}\``);
     if (s.file) out.push(`- Full transcript: \`${s.file}\` (can be large; read the end first)`);
+    if (s.commits?.length) out.push(`- Commits made in that session: ${s.commits.slice(-10).map((c) => [c.hash ? `\`${c.hash.slice(0, 9)}\`` : '', c.subject ?? ''].filter(Boolean).join(' ')).join('; ')}`);
+    const fails = Object.values(s.toolStats ?? {}).reduce((n, x) => n + x.errors, 0);
+    if (fails) out.push(`- ${fails} tool call${fails === 1 ? '' : 's'} failed in that session${s.events?.find((e) => e.kind === 'tool') ? `, e.g. ${s.events.filter((e) => e.kind === 'tool').at(-1)!.tool}: ${s.events.filter((e) => e.kind === 'tool').at(-1)!.text}` : ''}`);
     out.push('');
     if (s.lastPrompt) out.push('Last request from the user:', '', quote(cut(s.lastPrompt, 1200)), '');
     if (s.lastReply) out.push(`Last reply from ${label(s.tool)}:`, '', quote(cut(s.lastReply, 2500)), '');
@@ -90,8 +93,15 @@ export function writeHandoff(dir: string, markdown: string): string {
   return HANDOFF_FILE;
 }
 
-function writeNew(file: string, body: string): void {
-  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o644);
+/** Atomic write of `name` inside an existing private folder (never through a symlink). */
+export function writeInto(dir: string, name: string, body: string): void {
+  const tmp = path.join(dir, `.${name}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  writeNew(tmp, body, 0o600);
+  fs.renameSync(tmp, path.join(dir, name));
+}
+
+function writeNew(file: string, body: string, mode = 0o644): void {
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), mode);
   try {
     fs.writeSync(fd, body);
   } finally {

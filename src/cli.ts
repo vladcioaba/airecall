@@ -21,7 +21,11 @@ import type { Project, Tool } from './types.ts';
 import { handoff, resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
 import { HANDOFF_PROMPT, TOOL_IDS, TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
 import { forget, purge, STORE_FILE, summariesDir } from './store.ts';
-import { PERIODS_HELP, buildHistory, corpusInRange, historyMarkdown, makeRange, summaryPrompt, type Range } from './history.ts';
+import { ASK_PROMPT, PERIODS_HELP, buildHistory, corpusInRange, historyMarkdown, hm, makeRange, questionFile, summaryPrompt, timesheetText, type Range } from './history.ts';
+import { computeAlerts, computeHealth, parseBudgets, type Alert, type Health } from './health.ts';
+import { buildTrace, canTrace, traceText } from './trace.ts';
+import { exportEvals, exportOtel } from './export.ts';
+import { writeInto } from './handoff.ts';
 import { clean, dayKey, oneLine, tildify } from './util.ts';
 
 // colour only when the stream we're writing to is a terminal (set per command in main)
@@ -90,6 +94,17 @@ ${bold('Usage')}
   airecall summarize [P | --from D --to D | --days N] [--tool claude] [--print]
                                  start an AI tool that reads that history and writes a report,
                                  e.g. airecall summarize last-quarter · q3 · past 3 months
+  airecall health [filter] [--period P] [--json]   tools, MCP servers, grouped failures, models
+                                 and agent versions compared, alerts (default: last 30 days)
+  airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]
+                                 alerts only (budgets, cost spikes, loops, failing tools); exit 1 if any
+  airecall trace <session-id> [--limit N] [--json]   a session's timeline: requests → model
+                                 and tool calls with time, tokens, cost, failures (Claude Code)
+  airecall timesheet [filter] [--period P] [--json]  active hours per project per day
+  airecall export [filter] [--period P] --format evals|otel [--content]
+                                 sessions as eval JSONL, or OpenTelemetry GenAI traces (OTLP/JSON)
+                                 for Sentry, Grafana, Langfuse…; stdout only, nothing is sent
+  airecall ask "<question>" [--tool claude] [--print]   an AI tool answers from your history
   airecall pick [filter]            choose a project interactively; prints its path
   airecall ui [--port 4545] [--no-open]   open the local web dashboard
   airecall go [--print|--path]      pick in the browser; server stops on choice; resumes here
@@ -168,7 +183,7 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
 async function main(argv: string[]): Promise<void> {
   const [cmd = 'go', ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith('--')));
-  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period'];
+  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month'];
   const args = rest.filter((a, i) => !a.startsWith('--') && !VALUED.includes(rest[i - 1]!));
   const opt = (name: string) => {
     const i = rest.indexOf(name);
@@ -177,6 +192,17 @@ async function main(argv: string[]): Promise<void> {
   const range = (period = opt('--period')): Range | string => {
     const d = opt('--days');
     return makeRange({ from: opt('--from'), to: opt('--to'), days: d === undefined ? undefined : Number(d), period });
+  };
+  const dated = () => ['--from', '--to', '--days', '--period'].some((f) => opt(f) !== undefined);
+  /** a CLI that takes an opening prompt and is on PATH, or the one asked for */
+  const pickAgent = (): string | undefined => {
+    const want = opt('--tool');
+    const tool = want ?? ['claude', 'codex', 'gemini', 'opencode', 'qwen'].find((t) => TOOLS[t]?.start && TOOLS[t]!.prompt && onPath(TOOLS[t]!.start![0]!));
+    if (!tool || !isTool(tool) || !TOOLS[tool]!.start) {
+      fail(want ? `unknown or non-terminal tool "${want}" (try: ${Object.keys(TOOLS).filter((t) => TOOLS[t]!.start).join(', ')})` : 'no AI CLI with a prompt option found on PATH; use --tool, or --print to copy the prompt');
+      return undefined;
+    }
+    return tool;
   };
   const limit = (dflt: number, max: number) => {
     const v = opt('--limit');
@@ -248,15 +274,80 @@ async function main(argv: string[]): Promise<void> {
       if (typeof r === 'string') return fail(r);
       const prompt = summaryPrompt(r);
       if (flags.has('--print')) return void process.stdout.write(prompt + '\n');
-      const want = opt('--tool');
-      const tool = want ?? ['claude', 'codex', 'gemini', 'opencode', 'qwen'].find((t) => TOOLS[t]?.start && TOOLS[t]!.prompt && onPath(TOOLS[t]!.start![0]!));
-      if (!tool || !isTool(tool) || !TOOLS[tool]!.start)
-        return fail(want ? `unknown or non-terminal tool "${want}" (try: ${Object.keys(TOOLS).filter((t) => TOOLS[t]!.start).join(', ')})` : 'no AI CLI with a prompt option found on PATH; use --tool, or --print to copy the prompt');
+      const tool = pickAgent();
+      if (!tool) return;
       const dir = summariesDir();
       if (!dir) return fail('cannot use ~/.airecall/summaries (not a private folder of yours)');
       const argv = startArgv(tool, prompt)!;
       if (!TOOLS[tool]!.prompt) process.stderr.write(yellow(`${TOOLS[tool]!.label} takes no opening prompt. Paste this:\n`) + prompt + '\n\n');
       process.exit(await runHere(dir, tool, undefined, false, argv));
+    }
+    case 'health': {
+      const r = dated() ? range() : makeRange({ days: 30 });
+      if (typeof r === 'string') return fail(r);
+      const scan = await scanAll();
+      const projects = filter ? matchProjects(scan, filter) : scan.projects;
+      const h = computeHealth(projects, r, budgets());
+      if (flags.has('--json')) return void process.stdout.write(JSON.stringify(h, null, 2) + '\n');
+      printHealth(h, filter);
+      return;
+    }
+    case 'check': {
+      // for cron, CI or a status line: prints alerts, exit 1 when there are any
+      const scan = await scanAll();
+      const alerts = computeAlerts(scan.projects, budgets());
+      if (flags.has('--json')) process.stdout.write(JSON.stringify(alerts, null, 2) + '\n');
+      else process.stdout.write(alerts.length ? alerts.map(alertLine).join('\n') + '\n' : dim('No alerts.\n'));
+      process.exitCode = alerts.length ? 1 : 0;
+      return;
+    }
+    case 'trace':
+    case 'timeline': {
+      const id = args[0];
+      if (!id || id.length < 6) return fail('usage: airecall trace <session-id> [--limit N] [--json]   (6+ characters of the id)');
+      const scan = await scanAll();
+      const s = scan.projects.flatMap((p) => p.sessions).find((x) => x.id === id || x.id.startsWith(id));
+      if (!s) return fail(`no session "${id}"`);
+      if (!canTrace(s)) return fail(`timelines are available for Claude Code sessions with a transcript on disk (this is ${TOOLS[s.tool]?.label ?? s.tool}${s.archived ? ', transcript deleted' : ''})`);
+      const t = (await buildTrace(s))!;
+      if (flags.has('--json')) return void process.stdout.write(JSON.stringify(t, null, 2) + '\n');
+      process.stdout.write(traceText(t, limit(30, 100_000)));
+      return;
+    }
+    case 'export': {
+      const format = opt('--format') ?? 'evals';
+      if (format !== 'evals' && format !== 'otel') return fail('usage: airecall export [filter] [--period P] --format evals|otel [--content]  (writes to stdout)');
+      const r = dated() ? range() : undefined;
+      if (typeof r === 'string') return fail(r);
+      const scan = await scanAll();
+      const projects = filter ? matchProjects(scan, filter) : scan.projects;
+      if (format === 'otel') return void process.stdout.write(JSON.stringify(await exportOtel(projects, r, flags.has('--content'))) + '\n');
+      for await (const line of exportEvals(projects, r)) process.stdout.write(line);
+      return;
+    }
+    case 'timesheet':
+    case 'hours': {
+      const r = range();
+      if (typeof r === 'string') return fail(r);
+      const scan = await scanAll();
+      const projects = filter ? matchProjects(scan, filter) : scan.projects;
+      const h = buildHistory(projects, scan.history, r);
+      if (flags.has('--json')) return void process.stdout.write(JSON.stringify({ from: h.from, to: h.to, label: h.label, totalMs: h.totals.activeMs, byDay: h.byDay.map((d) => ({ day: d.day, activeMs: d.activeMs, projects: d.projects.map((p) => ({ name: p.name, activeMs: p.activeMs })) })) }, null, 2) + '\n');
+      process.stdout.write(timesheetText(h));
+      return;
+    }
+    case 'ask': {
+      const question = args.join(' ').trim();
+      if (!question) return fail('usage: airecall ask "what did I work on last week?" [--tool claude] [--print]');
+      if (question.length > 4000) return fail('question is too long (4000 characters max)');
+      if (flags.has('--print')) return void process.stdout.write(`${ASK_PROMPT}\n\n(QUESTION.md would contain: ${question})\n`);
+      const tool = pickAgent();
+      if (!tool) return;
+      const dir = summariesDir('asks');
+      if (!dir) return fail('cannot use ~/.airecall/asks (not a private folder of yours)');
+      writeInto(dir, 'QUESTION.md', questionFile(clean(question)));
+      if (!TOOLS[tool]!.prompt) process.stderr.write(yellow(`${TOOLS[tool]!.label} takes no opening prompt. Paste this:\n`) + ASK_PROMPT + '\n\n');
+      process.exit(await runHere(dir, tool, undefined, false, startArgv(tool, ASK_PROMPT)!));
     }
     case 'show': {
       const projects = await load('');
@@ -382,6 +473,62 @@ function matchProjects(scan: { projects: Project[]; corpus: Map<string, any> }, 
   if (byPath.length) return byPath;
   const byId = new Map(scan.projects.map((p) => [p.id, p]));
   return search(scan.projects, scan.corpus, q).map((r) => byId.get(r.id)!);
+}
+
+function budgets() {
+  const env = parseBudgets(process.env.AIRECALL_BUDGET);
+  const flag = (n: string) => {
+    const i = process.argv.indexOf(n);
+    const v = i >= 0 ? Number(process.argv[i + 1]) : NaN;
+    return Number.isFinite(v) && v > 0 ? v : undefined;
+  };
+  return { day: flag('--budget-day') ?? env.day, week: flag('--budget-week') ?? env.week, month: flag('--budget-month') ?? env.month };
+}
+
+const alertLine = (a: Alert) => `${a.level === 'over' ? red('✖') : yellow('⚠')} ${a.text}`;
+
+function printHealth(h: Health, filter: string): void {
+  const w = (s = '') => process.stdout.write(s + '\n');
+  const head = (s: string) => w('\n' + cyan(bold(s)));
+  const pct = (x: number) => (x * 100 >= 10 ? (x * 100).toFixed(0) : (x * 100).toFixed(1)) + '%';
+  const secs = (ms?: number) => (ms === undefined ? '' : ms < 1000 ? `${Math.round(ms)}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : hm(ms));
+  const t = h.totals;
+  const span = h.label && h.label !== h.from ? `${h.label} (${h.from} to ${h.to})` : `${h.from} to ${h.to}`;
+  w(bold(`Agent health — ${span}${filter ? ` · projects matching "${filter}"` : ''}`));
+  w(`  ${bold(num(t.toolCalls))} ${dim('tool calls')} · ${bold(String(t.toolErrors))} ${dim(`failed (${pct(t.toolCalls ? t.toolErrors / t.toolCalls : 0)})`)} · ${t.denied} ${dim('denied by you')} · ${t.apiErrors} ${dim('API errors')} · ${t.interrupts} ${dim('interruptions')} · ${t.sessions} ${dim('sessions')}`);
+  if (h.alerts.length) {
+    head('Alerts');
+    for (const a of h.alerts) w('  ' + alertLine(a));
+  }
+  if (h.issues.length) {
+    head('Issues (failures grouped across sessions)');
+    for (const g of h.issues.slice(0, 15)) {
+      w(`  ${String(g.count).padStart(4)}×  ${magenta((g.tool ?? g.kind).padEnd(12))} ${oneLine(g.title, 90)}  ${dim(`${g.sessions} session${g.sessions === 1 ? '' : 's'} · ${g.projects.slice(0, 3).join(', ')}${g.lastSeen ? ' · last ' + relDate(g.lastSeen).trim() : ''}`)}`);
+      if (g.detail) w(dim(`          ↳ ${oneLine(g.detail, 110)}`));
+    }
+    if (h.issues.length > 15) w(dim(`  … ${h.issues.length - 15} more (--json)`));
+  }
+  const tools = h.tools.filter((x) => !x.server);
+  if (tools.length) {
+    head('Tools');
+    for (const x of [...tools].sort((a, b) => b.calls - a.calls).slice(0, 15))
+      w(`  ${x.name.padEnd(22).slice(0, 22)} ${String(x.calls).padStart(6)} calls  ${x.errors ? red(String(x.errors).padStart(4) + ' failed') : dim('   0 failed')} ${pct(x.errorRate).padStart(6)}  ${dim(`avg ${secs(x.avgMs)}`.padEnd(12))} ${dim(x.denied ? `${x.denied} denied` : '')}`);
+  }
+  if (h.mcp.length) {
+    head('MCP servers');
+    for (const m of h.mcp.slice(0, 15))
+      w(`  ${m.server.padEnd(22).slice(0, 22)} ${String(m.calls).padStart(6)} calls  ${m.errors ? red(String(m.errors).padStart(4) + ' failed') : dim('   0 failed')} ${pct(m.errorRate).padStart(6)}  ${dim(`avg ${secs(m.avgMs)}`.padEnd(12))} ${dim(m.calls ? `${m.tools.length} tools · ${m.projects.slice(0, 3).join(', ')}` : `configured in ${m.configuredIn} project${m.configuredIn === 1 ? '' : 's'}, never called`)}`);
+  }
+  const cmpRows = (title: string, rows: Health['models']) => {
+    if (!rows.length) return;
+    head(title);
+    w(dim(`  ${''.padEnd(28)} ${'sessions'.padStart(8)} ${'requests'.padStart(8)} ${'$/request'.padStart(10)} ${'out/request'.padStart(12)} ${'tool fails'.padStart(10)} ${'median request'.padStart(15)}`));
+    for (const r of rows.slice(0, 10))
+      w(`  ${clean(r.key).padEnd(28).slice(0, 28)} ${String(r.sessions).padStart(8)} ${String(r.requests).padStart(8)} ${(r.costPerRequest !== undefined ? money(r.costPerRequest) : '—').padStart(10)} ${(r.outputPerRequest !== undefined ? num(r.outputPerRequest) : '—').padStart(12)} ${(r.toolErrorRate !== undefined ? pct(r.toolErrorRate) : '—').padStart(10)} ${(secs(r.medianRequestMs) || '—').padStart(15)}`);
+  };
+  cmpRows('Models (per request)', h.models);
+  cmpRows('Agent versions (per request)', h.versions);
+  w(dim('\nCounts come from the agents\' own transcripts; Claude Code has the most detail. Budgets: AIRECALL_BUDGET="day=20,week=100,month=300"'));
 }
 
 function searchText(p: Project): string {

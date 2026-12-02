@@ -44,5 +44,8 @@ Reading a tool's sessions needs a small adapter in `src/adapters/`. It returns o
 folder with its sessions; see `src/adapters/qwen.ts` (JSONL) or `src/adapters/goose.ts` (SQLite) for
 compact examples. Treat every file as untrusted: type-check fields, open databases read-only, refuse
 symlinks, and run text through `text()` / `redact()`. Feed user messages to `Turns.onPrompt(text, timestamp)`
-and add `turns.prompts('<tool id>')` to the entry, so the tool's requests show up in `airecall history`. Add a test with synthetic data in `test/`, then
+and add `turns.prompts('<tool id>')` to the entry, so the tool's requests show up in `airecall history`.
+For agent health, report tool calls to a `ToolTracker` (`start(id, name, ts, input)` /
+`end(id, ts, failed, output)`) and timestamps to an `Activity`, then merge their `result()` into the
+session. Add a test with synthetic data in `test/`, then
 register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it) in `tools.json`.

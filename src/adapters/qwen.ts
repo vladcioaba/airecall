@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import type { Contribution, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, readdir, redact, safeKey, str, text, toMs, Turns } from '../util.ts';
+import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, readdir, redact, safeKey, str, text, toMs, Activity, Turns } from '../util.ts';
 
 const ROOT = process.env.QWEN_HOME || join(HOME, '.qwen');
 
@@ -52,9 +52,11 @@ async function parse(file: string, fileId: string): Promise<{ cwd: string; sessi
   let cwd = '';
   const models = new Set<string>();
   const turns = new Turns();
+  const activity = new Activity();
   await eachJsonl(file, (o) => {
     if (!o || typeof o !== 'object') return;
     const ts = toMs(o.timestamp);
+    activity.tick(ts);
     if (ts) {
       s.start = Math.min(s.start ?? ts, ts);
       s.end = Math.max(s.end ?? ts, ts);
@@ -95,7 +97,7 @@ async function parse(file: string, fileId: string): Promise<{ cwd: string; sessi
   });
   if (!cwd || !validSessionId(s.id) || (!s.userMessages && !s.assistantMessages)) return undefined;
   s.models = [...models];
-  Object.assign(s, turns.result());
+  Object.assign(s, turns.result(), { activeDaily: activity.result() });
   s.title ??= s.firstPrompt ? oneLine(clean(s.firstPrompt), 80) : undefined;
   return { cwd, session: s, prompts: turns.prompts('qwen') };
 }

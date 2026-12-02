@@ -1,6 +1,6 @@
 {
   "name": "walshard-ai-recall",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Walshard AI Recall: find, inspect, resume and summarize every AI coding-tool project (Claude Code, Copilot, Codex, Gemini CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline) — local only, queryable by AI agents.",
   "keywords": [
     "claude-code",

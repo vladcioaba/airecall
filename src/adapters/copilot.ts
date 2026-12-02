@@ -1,6 +1,6 @@
 import type { Contribution, Session, Todo } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, parseFlatYaml, readText, readdir, redact, safeKey, stat, str, text, toMs, Turns } from '../util.ts';
+import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, parseFlatYaml, readText, readdir, redact, safeKey, stat, str, text, toMs, Activity, ToolTracker, Turns } from '../util.ts';
 
 const ROOT = join(HOME, '.copilot', 'session-state');
 
@@ -32,9 +32,12 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
     let metricsUsage: { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined;
     let usageDaily: NonNullable<Session['usageDaily']> = dict();
     const turns = new Turns();
+    const tracker = new ToolTracker();
+    const activity = new Activity();
 
     await eachJsonl(join(dir, 'events.jsonl'), (e) => {
       const ts = toMs(e.timestamp);
+      activity.tick(ts);
       if (ts) {
         s.start = Math.min(s.start ?? ts, ts);
         s.end = Math.max(s.end ?? ts, ts);
@@ -55,9 +58,13 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
           s.toolCalls!++;
           const name = safeKey(d.toolName);
           if (name) s.topTools![name] = (s.topTools![name] ?? 0) + 1;
+          tracker.start(d.toolCallId, d.toolName, ts, d.arguments);
+          turns.touch(ts);
           break;
         }
         case 'tool.execution_complete': {
+          tracker.end(d.toolCallId, ts, d.success === false || !!d.error, d.error?.message ?? d.error ?? d.result?.content ?? d.result);
+          turns.touch(ts);
           const model = safeKey(d.model);
           if (model) models.add(model);
           break;
@@ -96,7 +103,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
       }
     });
     s.models = [...models];
-    Object.assign(s, turns.result());
+    Object.assign(s, turns.result(), tracker.result(), { activeDaily: activity.result() });
     // shutdown modelMetrics is authoritative; otherwise only streamed output tokens are known
     s.tokens = metricsUsage ?? { input: 0, output: outputTokens, cacheRead: 0, cacheWrite: 0 };
     if (Object.keys(usageDaily).length) s.usageDaily = usageDaily;

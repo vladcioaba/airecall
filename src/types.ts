@@ -31,6 +31,47 @@ export interface Session {
   /** Transcript gone from the agent's dir; known only from airecall's own index. */
   archived?: boolean;
   file?: string;
+  /** Per tool: calls, failures, calls you denied, time to result. */
+  toolStats?: Record<string, ToolStat>;
+  /** Failures seen in this session (tool errors, API errors, denials, interruptions). Not persisted. */
+  events?: AgentEvent[];
+  /** Longest run of identical consecutive tool calls (a stuck agent loops). */
+  maxRepeat?: { tool: string; count: number; ts?: number; detail?: string };
+  /** Commits the agent made (read from `git commit` output in the transcript). */
+  commits?: Commit[];
+  /** Agent CLI version (Claude Code writes it on every line). */
+  cliVersion?: string;
+  /** Active time per local day, ms: gaps of up to 15 minutes between transcript events. */
+  activeDaily?: Record<string, number>;
+  /** How long each request took, prompt to the agent's last action, ms (capped list). Not persisted. */
+  turnMs?: number[];
+}
+
+export interface ToolStat {
+  calls: number;
+  errors: number;
+  denied: number;
+  /** summed time from call to result (capped at 10 min per call) and how many calls were timed */
+  ms: number;
+  timed: number;
+}
+
+export interface AgentEvent {
+  kind: 'tool' | 'api' | 'denied' | 'interrupted';
+  tool?: string;
+  /** first line of the error, redacted */
+  text: string;
+  /** what the call was about: command, file, pattern (redacted) */
+  detail?: string;
+  ts?: number;
+}
+
+export interface Commit {
+  /** absent when the commit printed nothing (git commit -q) */
+  hash?: string;
+  branch?: string;
+  subject?: string;
+  ts?: number;
 }
 
 export interface MemoryFile {

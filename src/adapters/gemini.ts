@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import type { Contribution, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, addDaily, dict, eachJsonl, join, num, oneLine, readJson, readText, readdir, redact, safeKey, stat, str, text, toMs, Turns } from '../util.ts';
+import { HOME, addDaily, dict, eachJsonl, join, num, oneLine, readJson, readText, readdir, redact, safeKey, stat, str, text, toMs, Activity, ToolTracker, Turns } from '../util.ts';
 
 const GHOME = process.env.GEMINI_CLI_HOME || HOME;
 // runtime state lives in ~/.gemini, or ~/.cache/.gemini when the CLI runs under macOS sandbox-exec
@@ -125,9 +125,12 @@ async function parseSession(file: string): Promise<{ s: Session; prompts: Prompt
   };
   const models = new Set<string>();
   const turns = new Turns();
+  const tracker = new ToolTracker();
+  const activity = new Activity();
   for (const ms of [toMs(meta.startTime), toMs(meta.lastUpdated)]) if (ms) { s.start = Math.min(s.start ?? ms, ms); s.end = Math.max(s.end ?? ms, ms); }
   for (const m of msgs.values()) {
     if (m.ts) { s.start = Math.min(s.start ?? m.ts, m.ts); s.end = Math.max(s.end ?? m.ts, m.ts); }
+    activity.tick(m.ts);
     if (m.type === 'user') {
       const t = partsText(m.content);
       if (!t.trim() || t.startsWith('/')) continue; // slash commands aren't prompts
@@ -137,10 +140,16 @@ async function parseSession(file: string): Promise<{ s: Session; prompts: Prompt
     } else if (m.type === 'gemini') {
       s.assistantMessages!++;
       turns.onReply(partsText(m.content), m.ts);
-      for (const tc of m.toolCalls ?? []) {
+      for (const tc of (m.toolCalls ?? []) as any[]) {
         s.toolCalls!++;
-        const n = safeKey((tc as any)?.name);
+        const n = safeKey(tc?.name);
         if (n) s.topTools![n] = (s.topTools![n] ?? 0) + 1;
+        // ToolCallRecord: status 'success' | 'error' | 'cancelled' (you declined it)
+        const id = str(tc?.id) ?? `${m.id}:${s.toolCalls}`;
+        tracker.start(id, tc?.name, m.ts, tc?.args);
+        const done = toMs(tc?.timestamp) ?? m.ts;
+        if (tc?.status === 'cancelled') tracker.end(id, done, true, 'denied by user');
+        else tracker.end(id, done, tc?.status === 'error', tc?.resultDisplay ?? tc?.result);
       }
       const model = safeKey(m.model);
       if (model) models.add(model);
@@ -158,7 +167,7 @@ async function parseSession(file: string): Promise<{ s: Session; prompts: Prompt
   }
   if (!s.userMessages && !s.assistantMessages) return undefined; // empty session file
   s.models = [...models];
-  Object.assign(s, turns.result());
+  Object.assign(s, turns.result(), tracker.result(), { activeDaily: activity.result() });
   s.title = text(meta.summary) ?? (s.firstPrompt ? oneLine(s.firstPrompt, 80) : undefined);
   return { s, prompts: turns.prompts('gemini') };
 }

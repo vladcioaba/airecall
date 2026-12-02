@@ -8,7 +8,7 @@ import { totalTokens } from './pricing.ts';
 import type { Doc } from './search.ts';
 import { bestCost, sessionCost, sessionUsage } from './stats.ts';
 import { TOOLS } from './tools.ts';
-import type { Project, Prompt, Session } from './types.ts';
+import type { Commit, Project, Prompt, Session } from './types.ts';
 import { dayKey, oneLine, tildify } from './util.ts';
 
 /** Inclusive range of local calendar days. */
@@ -146,6 +146,10 @@ export interface HistorySession {
   lastPrompt?: string;
   lastReply?: string;
   transcript?: string;
+  /** commits the agent made inside the range */
+  commits?: Commit[];
+  toolErrors?: number;
+  activeMs: number;
 }
 
 export interface HistoryProject {
@@ -161,6 +165,8 @@ export interface HistoryProject {
   requests: HistoryRequest[];
   costUSD: number;
   tokens: number;
+  /** active time in the range (see Activity in util.ts) */
+  activeMs: number;
 }
 
 export interface History {
@@ -169,8 +175,8 @@ export interface History {
   label?: string;
   timeZone: string;
   generatedAt: number;
-  totals: { projects: number; sessions: number; requests: number; days: number; costUSD: number; tokens: number };
-  byDay: { day: string; projects: { name: string; requests: number; sessions: number }[] }[];
+  totals: { projects: number; sessions: number; requests: number; days: number; costUSD: number; tokens: number; activeMs: number };
+  byDay: { day: string; activeMs: number; projects: { id: string; name: string; requests: number; sessions: number; activeMs: number }[] }[];
   projects: HistoryProject[];
 }
 
@@ -182,10 +188,10 @@ const label = (t: string) => TOOLS[t]?.label ?? t;
 
 export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>, r: Range): History {
   const inRange = (t: unknown): t is number => typeof t === 'number' && t >= r.fromMs && t <= r.toMs;
-  const perDay = new Map<string, Map<string, { name: string; requests: number; sessions: Set<string> }>>();
+  const perDay = new Map<string, Map<string, { id: string; name: string; requests: number; sessions: Set<string>; activeMs: number }>>();
   const touch = (day: string, p: Project) => {
     const m = perDay.get(day) ?? perDay.set(day, new Map()).get(day)!;
-    return m.get(p.id) ?? m.set(p.id, { name: p.name, requests: 0, sessions: new Set() }).get(p.id)!;
+    return m.get(p.id) ?? m.set(p.id, { id: p.id, name: p.name, requests: 0, sessions: new Set(), activeMs: 0 }).get(p.id)!;
   };
   const out: HistoryProject[] = [];
 
@@ -201,7 +207,7 @@ export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>
     }
 
     const sessions: HistorySession[] = [];
-    let cost = 0, tokens = 0;
+    let cost = 0, tokens = 0, activeMs = 0;
     for (const s of p.sessions) {
       const a = s.start ?? s.end, b = s.end ?? s.start;
       if (a === undefined || b === undefined || a > r.toMs || b < r.fromMs) continue;
@@ -215,6 +221,16 @@ export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>
       cost += c;
       tokens += t;
       const ended = b <= r.toMs && !s.running;
+      let sActive = 0;
+      for (const [d, ms] of Object.entries(s.activeDaily ?? {}))
+        if (d >= r.from && d <= r.to && Number.isFinite(ms)) {
+          sActive += ms;
+          touch(d, p).activeMs += ms;
+          days.add(d);
+        }
+      activeMs += sActive;
+      const commits = s.commits?.filter((c) => c.ts === undefined || inRange(c.ts));
+      const toolErrors = Object.values(s.toolStats ?? {}).reduce((n, x) => n + (Number(x?.errors) || 0), 0);
       sessions.push({
         tool: s.tool,
         id: s.id,
@@ -232,6 +248,9 @@ export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>
         lastPrompt: ended ? s.lastPrompt : undefined,
         lastReply: ended ? s.lastReply : undefined,
         transcript: s.file ? tildify(s.file) : undefined,
+        commits: commits?.length ? commits : undefined,
+        toolErrors: toolErrors || undefined,
+        activeMs: sActive,
       });
       for (const d of active) {
         days.add(d);
@@ -252,6 +271,7 @@ export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>
       requests,
       costUSD: cost,
       tokens,
+      activeMs,
     });
   }
   out.sort((x, y) => y.requests.length - x.requests.length || y.sessions.length - x.sessions.length || y.costUSD - x.costUSD);
@@ -260,8 +280,9 @@ export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>
     .sort(([x], [y]) => (x < y ? -1 : 1))
     .map(([day, m]) => ({
       day,
+      activeMs: [...m.values()].reduce((n, v) => n + v.activeMs, 0),
       projects: [...m.values()]
-        .map((v) => ({ name: v.name, requests: v.requests, sessions: v.sessions.size }))
+        .map((v) => ({ id: v.id, name: v.name, requests: v.requests, sessions: v.sessions.size, activeMs: v.activeMs }))
         .sort((x, y) => y.requests - x.requests || y.sessions - x.sessions),
     }));
   return {
@@ -277,6 +298,7 @@ export function buildHistory(projects: Project[], prompts: Map<string, Prompt[]>
       days: byDay.length,
       costUSD: out.reduce((n, p) => n + p.costUSD, 0),
       tokens: out.reduce((n, p) => n + p.tokens, 0),
+      activeMs: out.reduce((n, p) => n + p.activeMs, 0),
     },
     byDay,
     projects: out,
@@ -302,6 +324,11 @@ const when = (ms?: number) => (ms ? `${dayKey(ms)} ${hhmm(ms)}` : '?');
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(0)}` : n >= 1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`);
 const big = (n: number) => (n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** 2h05m, 45m, 0m */
+export const hm = (ms: number) => {
+  const m = Math.round(ms / 60_000);
+  return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+};
 
 /** Markdown for people and LLMs. `limit` caps the requests listed per project (first and last half);
  *  `brief` leaves out request texts and replies (an overview of a long range). */
@@ -317,11 +344,11 @@ export function historyMarkdown(h: History, o: { limit?: number; brief?: boolean
     return w.join('\n');
   }
   w.push(
-    [plural(t.projects, 'project'), plural(t.sessions, 'session'), t.requests ? plural(t.requests, 'request') : '', `active on ${plural(t.days, 'day')}`, t.costUSD > 0 ? `≈ ${usd(t.costUSD)}` : '', t.tokens ? `${big(t.tokens)} tokens` : '']
+    [plural(t.projects, 'project'), plural(t.sessions, 'session'), t.requests ? plural(t.requests, 'request') : '', `active on ${plural(t.days, 'day')}`, t.activeMs >= 60_000 ? `~${hm(t.activeMs)} active` : '', t.costUSD > 0 ? `≈ ${usd(t.costUSD)}` : '', t.tokens ? `${big(t.tokens)} tokens` : '']
       .filter(Boolean)
       .join(' · '),
     '',
-    `Read from local AI coding tool session files by AI Recall. Times are local (${h.timeZone}).${o.brief ? '' : ` Requests are what the user typed; "Last reply" is the end of the agent's final message, shortened. Secrets are redacted.`} Cost ≈ recorded by the agent when available, else API list price.`,
+    `Read from local AI coding tool session files by AI Recall. Times are local (${h.timeZone}). Active time counts transcript activity up to 15 minutes apart.${o.brief ? '' : ` Requests are what the user typed; "Last reply" is the end of the agent's final message, shortened. Secrets are redacted.`} Cost ≈ recorded by the agent when available, else API list price.`,
     '',
     o.brief
       ? `Overview only (no request texts). Per project: \`airecall history <project> ${dates}\`; search: \`airecall search <words> ${dates}\`.`
@@ -330,13 +357,14 @@ export function historyMarkdown(h: History, o: { limit?: number; brief?: boolean
     '## By day',
     '',
   );
-  for (const d of h.byDay) w.push(`- ${wd(d.day)} ${d.day}: ${d.projects.map((p) => `${p.name} (${[p.requests && plural(p.requests, 'request'), p.sessions && plural(p.sessions, 'session')].filter(Boolean).join(', ')})`).join('; ')}`);
+  for (const d of h.byDay)
+    w.push(`- ${wd(d.day)} ${d.day}${d.activeMs >= 60_000 ? ` (~${hm(d.activeMs)})` : ''}: ${d.projects.map((p) => `${p.name} (${[p.requests && plural(p.requests, 'request'), p.sessions && plural(p.sessions, 'session'), p.activeMs >= 60_000 && `~${hm(p.activeMs)}`].filter(Boolean).join(', ')})`).join('; ')}`);
   w.push('');
 
   for (const p of h.projects) {
     w.push(`## ${p.name}`, '');
     w.push(
-      [`\`${tildify(p.path)}\``, p.exists ? '' : 'folder missing', p.branch ? `branch \`${p.branch}\`` : '', p.tools.map(label).join(', '), plural(p.sessions.length, 'session'), p.requests.length ? plural(p.requests.length, 'request') : '', plural(p.days.length, 'active day'), p.costUSD > 0 ? `≈ ${usd(p.costUSD)}` : '']
+      [`\`${tildify(p.path)}\``, p.exists ? '' : 'folder missing', p.branch ? `branch \`${p.branch}\`` : '', p.tools.map(label).join(', '), plural(p.sessions.length, 'session'), p.requests.length ? plural(p.requests.length, 'request') : '', plural(p.days.length, 'active day'), p.activeMs >= 60_000 ? `~${hm(p.activeMs)} active` : '', p.costUSD > 0 ? `≈ ${usd(p.costUSD)}` : '']
         .filter(Boolean)
         .join(' · '),
       '',
@@ -350,10 +378,12 @@ export function historyMarkdown(h: History, o: { limit?: number; brief?: boolean
           `${when(s.start)} → ${s.running ? 'running now' : when(s.end)}`,
           s.messages ? plural(s.messages, 'message') : '',
           s.linesAdded || s.linesRemoved ? `+${s.linesAdded ?? 0}/−${s.linesRemoved ?? 0} lines` : '',
+          s.toolErrors ? plural(s.toolErrors, 'failed tool call') : '',
           s.costUSD > 0 ? `≈ ${usd(s.costUSD)}` : '',
           s.branch && s.branch !== p.branch ? `branch \`${s.branch}\`` : '',
         ].filter(Boolean);
         w.push(`- **${oneLine(s.title ?? '(untitled)', 120)}** · ${bits.join(' · ')}`);
+        if (s.commits?.length) w.push(`  - Commits: ${s.commits.slice(0, o.brief ? 5 : 30).map((c) => [c.hash ? `\`${c.hash.slice(0, 9)}\`` : '', c.subject ?? ''].filter(Boolean).join(' ')).join('; ')}${s.commits.length > (o.brief ? 5 : 30) ? ' …' : ''}`);
         if (o.brief) continue;
         if (s.lastPrompt) w.push(`  - Last request: ${oneLine(s.lastPrompt, 300)}`);
         if (s.lastReply) w.push(`  - Last reply: ${oneLine(s.lastReply, 500)}`);
@@ -422,4 +452,53 @@ export function summaryPrompt(r: Range): string {
     `Then write a short report per project: what was done and what is still open. ` +
     `Save it as ${summaryFile(r)} in this folder.`
   );
+}
+
+/** Hours per project per day (week or month for long ranges), from active time. */
+export function timesheetText(h: History): string {
+  const days = dayCount(h);
+  const unit = days <= 14 ? 'day' : days <= 7 * 20 ? 'week' : 'month';
+  const bucket = (day: string) => {
+    if (unit === 'day') return day;
+    if (unit === 'month') return day.slice(0, 7);
+    const d = new Date(midnight(day));
+    return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime());
+  };
+  const cols: string[] = [];
+  for (let d = h.from; d <= h.to; d = addDays(d, 1)) if (!cols.includes(bucket(d))) cols.push(bucket(d));
+  const head = (c: string) => (unit === 'day' ? `${wd(c)} ${c.slice(8)}` : unit === 'week' ? `wk ${c.slice(5)}` : c);
+  const cell = (ms: number) => (ms >= 60_000 ? (() => { const m = Math.round(ms / 60_000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; })() : '·');
+  const rows = new Map<string, { name: string; by: Map<string, number>; total: number }>();
+  const colTotal = new Map<string, number>();
+  for (const d of h.byDay)
+    for (const p of d.projects) {
+      if (!p.activeMs) continue;
+      const r = rows.get(p.id) ?? rows.set(p.id, { name: p.name, by: new Map(), total: 0 }).get(p.id)!;
+      const b = bucket(d.day);
+      r.by.set(b, (r.by.get(b) ?? 0) + p.activeMs);
+      r.total += p.activeMs;
+      colTotal.set(b, (colTotal.get(b) ?? 0) + p.activeMs);
+    }
+  const list = [...rows.values()].sort((a, b) => b.total - a.total);
+  const span = h.label && h.label !== h.from ? `${h.label} (${h.from} to ${h.to})` : h.from === h.to ? h.from : `${h.from} to ${h.to}`;
+  const out = [`Timesheet · ${span} · active time = agent transcript activity up to 15 minutes apart`, ''];
+  if (!list.length) return out.concat('No active time in this range.', '').join('\n');
+  const nameW = Math.min(30, Math.max(7, ...list.map((r) => r.name.length)));
+  const w = Math.max(7, ...cols.map((c) => head(c).length));
+  const line = (name: string, vals: string[], total: string) => `${name.length > nameW ? name.slice(0, nameW - 1) + '…' : name.padEnd(nameW)}  ${vals.map((v) => v.padStart(w)).join(' ')}  ${total.padStart(7)}`;
+  out.push(line('project', cols.map(head), 'total'));
+  for (const r of list) out.push(line(r.name, cols.map((c) => cell(r.by.get(c) ?? 0)), cell(r.total)));
+  out.push(line('total', cols.map((c) => cell(colTotal.get(c) ?? 0)), cell(h.totals.activeMs)));
+  return out.join('\n') + '\n';
+}
+
+/** `airecall ask`: the question goes in a file; the agent gets this fixed, plain-word prompt. */
+export const ASK_PROMPT =
+  'Read QUESTION.md in this folder and answer it. To look at my AI coding history run these read-only commands: ' +
+  'airecall history --period PERIOD or --from DATE --to DATE / airecall search WORDS --period PERIOD / airecall health --period PERIOD / ' +
+  'airecall timesheet --period PERIOD / airecall trace SESSION. Periods look like last-week or 3m or q3. Save your answer as ANSWER.md in this folder.';
+
+export function questionFile(question: string, now = Date.now()): string {
+  const d = new Date(now);
+  return `# Question\n\n${question.trim()}\n\n---\n\nAsked ${dayKey(now)} (${WEEKDAY[d.getDay()]}) at ${hhmm(now)}, time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Answer from the airecall commands listed in your instructions; say which commands you ran.\n`;
 }

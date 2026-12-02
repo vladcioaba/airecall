@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AgentEvent, Commit, ToolStat } from './types.ts';
 
 export const HOME = os.homedir();
 
@@ -270,20 +271,163 @@ export class Turns {
   private reply?: string;
   private replyAt?: number;
   private asked: { text: string; ts: number }[] = [];
-  onPrompt(txt: unknown, ts?: number): void {
+  private turnStart?: number;
+  private lastAct?: number;
+  private turnMs: number[] = [];
+  /** `record: false` when the tool keeps its own prompt history (Claude's history.jsonl). */
+  onPrompt(txt: unknown, ts?: number, record = true): void {
     if (typeof txt !== 'string' || !txt.trim() || txt.startsWith('<') || txt.startsWith('[Request interrupted')) return;
     this.prompt = oneLine(redact(txt), 300);
-    if (ts && this.asked.length < 20_000) this.asked.push({ text: redact(clean(txt)).slice(0, 4000), ts });
+    if (record && ts && this.asked.length < 20_000) this.asked.push({ text: redact(clean(txt)).slice(0, 4000), ts });
+    this.closeTurn();
+    this.turnStart = this.lastAct = ts;
+  }
+  /** The agent did something (a model reply, a tool result): extends the current request's duration. */
+  touch(ts?: number): void {
+    if (ts && this.turnStart !== undefined && ts > (this.lastAct ?? 0)) this.lastAct = ts;
+  }
+  private closeTurn(): void {
+    if (this.turnStart && this.lastAct && this.lastAct > this.turnStart && this.turnMs.length < 1000) this.turnMs.push(this.lastAct - this.turnStart);
+    this.turnStart = undefined;
   }
   prompts(tool: string): { tool: string; text: string; ts: number }[] {
     return this.asked.map((p) => ({ tool, ...p }));
   }
   onReply(txt: unknown, ts?: number): void {
+    this.touch(ts);
     if (typeof txt !== 'string' || !txt.trim()) return;
     this.reply = txt;
     this.replyAt = ts;
   }
-  result(): { lastPrompt?: string; lastReply?: string; lastReplyAt?: number } {
-    return { lastPrompt: this.prompt, lastReply: this.reply ? replyTail(this.reply) : undefined, lastReplyAt: this.replyAt };
+  result(): { lastPrompt?: string; lastReply?: string; lastReplyAt?: number; turnMs?: number[] } {
+    this.closeTurn();
+    return { lastPrompt: this.prompt, lastReply: this.reply ? replyTail(this.reply) : undefined, lastReplyAt: this.replyAt, turnMs: this.turnMs.length ? this.turnMs : undefined };
+  }
+}
+
+// ---------- tool calls, failures, loops, commits, active time (one session) ----------
+
+
+const DENIED = /doesn't want to proceed|tool use was rejected|permission (to use|for this action) .{0,80}denied|was denied by|denied by (the )?user|user (denied|rejected)/i;
+const COMMIT_LINE = /^\[([^\]\s]{1,200})(?: \(root-commit\))? ([0-9a-f]{7,40})\] (.{1,300})$/m;
+
+/** A commit from a `git commit` call: "[branch hash] subject" output, else `git log --oneline`
+ *  output in the same command, else just the message from -m or a heredoc (git commit -q). */
+export function commitFrom(cmd: string, out: string): Omit<Commit, 'ts'> | undefined {
+  const m = COMMIT_LINE.exec(out);
+  if (m) return { hash: m[2]!, branch: clean(m[1]!).slice(0, 120), subject: oneLine(redact(m[3]!), 160) };
+  const log = /\bgit\s+log\b/.test(cmd) ? /^([0-9a-f]{7,40}) (.{1,300})$/m.exec(out) : null;
+  if (log) return { hash: log[1]!, subject: oneLine(redact(log[2]!), 160) };
+  const msg = /<<-?\s*['"]?(\w+)['"]?\n([^\n]+)/.exec(cmd)?.[2] ?? /\s-m\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd)?.slice(1).find(Boolean);
+  return msg ? { subject: oneLine(redact(msg), 160) } : undefined;
+}
+
+/** Text of a tool result: a string, or a list of {type:'text', text} blocks. */
+export function resultText(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map((b: any) => (typeof b === 'string' ? b : typeof b?.text === 'string' ? b.text : '')).join('\n');
+  if (v && typeof v === 'object' && typeof (v as any).text === 'string') return (v as any).text;
+  return '';
+}
+
+/** The informative first line of an error: tags stripped, "Exit code N" kept as a prefix. */
+export function errorLine(raw: string): string {
+  const lines = clean(raw.replace(/<\/?tool_use_error>/g, '')).split('\n').map((l) => l.trim()).filter(Boolean);
+  const code = lines[0]?.match(/^Exit code:? (\d+)$/i);
+  const first = (code ? lines[1] : lines[0]) ?? '';
+  return oneLine(redact((code ? `exit ${code[1]}: ` : '') + first), 240);
+}
+
+/** What a call was about, for people reading an issue: the command, file or pattern. */
+export function callDetail(name: string, input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const i = input as Record<string, unknown>;
+  const v = [i.command, i.cmd, i.file_path, i.path, i.pattern, i.url, i.query, i.description].find((x) => typeof x === 'string' && x);
+  const s = typeof v === 'string' ? v : Array.isArray(i.command) ? i.command.join(' ') : name.startsWith('mcp__') ? JSON.stringify(input) : undefined;
+  return s ? oneLine(redact(s), 160) : undefined;
+}
+
+export class ToolTracker {
+  stats: Record<string, ToolStat> = dict();
+  events: AgentEvent[] = [];
+  commits: Commit[] = [];
+  maxRepeat?: { tool: string; count: number; ts?: number; detail?: string };
+  private open = new Map<string, { name: string; ts?: number; detail?: string; commit?: string }>();
+  private lastKey = '';
+  private run = 0;
+
+  start(id: unknown, rawName: unknown, ts?: number, input?: unknown): void {
+    const name = safeKey(rawName);
+    if (!name) return;
+    const st = (this.stats[name] ??= { calls: 0, errors: 0, denied: 0, ms: 0, timed: 0 });
+    st.calls++;
+    const detail = callDetail(name, input);
+    let key = name;
+    try {
+      key += '\0' + JSON.stringify(input ?? null).slice(0, 4000);
+    } catch {}
+    this.run = key === this.lastKey ? this.run + 1 : 1;
+    this.lastKey = key;
+    if (this.run >= 3 && this.run > (this.maxRepeat?.count ?? 0)) this.maxRepeat = { tool: name, count: this.run, ts, detail };
+    const cmd = typeof (input as any)?.command === 'string' ? (input as any).command : Array.isArray((input as any)?.command) ? (input as any).command.join(' ') : '';
+    if (typeof id === 'string' && id && this.open.size < 5000)
+      this.open.set(id, { name, ts, detail, commit: /\bgit\b[^\n]*\bcommit\b/.test(cmd) ? cmd : undefined });
+  }
+
+  /** A result arrived. `error`: the agent marked it failed. Denials are counted apart from failures. */
+  end(id: unknown, ts: number | undefined, error: boolean, output?: unknown): void {
+    const o = typeof id === 'string' ? this.open.get(id) : undefined;
+    if (!o) return;
+    this.open.delete(id as string);
+    const st = this.stats[o.name]!;
+    if (o.ts && ts && ts >= o.ts) {
+      st.ms += Math.min(ts - o.ts, 600_000);
+      st.timed++;
+    }
+    const txt = resultText(output);
+    if (/^\[Request interrupted by user/.test(txt)) {
+      this.event({ kind: 'interrupted', tool: o.name, text: 'interrupted by you', detail: o.detail, ts });
+    } else if (error) {
+      if (DENIED.test(txt)) {
+        st.denied++;
+        this.event({ kind: 'denied', tool: o.name, text: 'denied', detail: o.detail, ts });
+      } else {
+        st.errors++;
+        this.event({ kind: 'tool', tool: o.name, text: errorLine(txt) || 'failed', detail: o.detail, ts });
+      }
+    } else if (o.commit && this.commits.length < 100) {
+      const c = commitFrom(o.commit, txt);
+      if (c) this.commits.push({ ...c, ts });
+    }
+  }
+
+  event(e: AgentEvent): void {
+    if (this.events.length < 300) this.events.push(e);
+  }
+
+  result(): { toolStats?: Record<string, ToolStat>; events?: AgentEvent[]; commits?: Commit[]; maxRepeat?: ToolTracker['maxRepeat'] } {
+    return {
+      toolStats: Object.keys(this.stats).length ? this.stats : undefined,
+      events: this.events.length ? this.events : undefined,
+      commits: this.commits.length ? this.commits : undefined,
+      maxRepeat: this.maxRepeat && this.maxRepeat.count >= 3 ? this.maxRepeat : undefined,
+    };
+  }
+}
+
+/** Active time: consecutive transcript events up to 15 minutes apart count as working time. */
+export class Activity {
+  daily: Record<string, number> = dict();
+  private last?: number;
+  tick(ts?: number): void {
+    if (!ts) return;
+    if (this.last !== undefined && ts > this.last && ts - this.last <= 15 * 60_000) {
+      const d = dayKey(this.last);
+      this.daily[d] = (this.daily[d] ?? 0) + (ts - this.last);
+    }
+    if (this.last === undefined || ts > this.last) this.last = ts;
+  }
+  result(): Record<string, number> | undefined {
+    return Object.keys(this.daily).length ? this.daily : undefined;
   }
 }

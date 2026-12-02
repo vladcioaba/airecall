@@ -4,7 +4,7 @@ import { validSessionId } from '../resume.ts';
 import {
   HOME, addDaily, clean, dict, eachJsonl, encodeClaudePath, join, num, oneLine, parseFrontmatter, pidAlive, readJson, readText, readdir, redact,
   safeKey, stat, str, text, toMs,
-  Turns,
+  Activity, ToolTracker, Turns, resultText,
 } from '../util.ts';
 
 const ROOT = join(HOME, '.claude');
@@ -25,6 +25,7 @@ export async function scanClaude(): Promise<Contribution[]> {
       // subagent transcripts live in <session>/subagents/*.jsonl and bill to the parent session
       const subDir = join(full, f.replace(/\.jsonl$/, ''), 'subagents');
       for (const sf of readdir(subDir)) if (sf.endsWith('.jsonl')) await parseTranscript(join(subDir, sf), s);
+      Object.assign(s.session, s.tracker.result(), { activeDaily: s.activity.result() });
       encodedToPath.set(dir, s.cwd);
       out.push({ path: s.cwd, tools: ['claude'], sessions: [s.session] });
     }
@@ -153,6 +154,17 @@ interface Parsed {
   session: Session;
   models: Set<string>;
   seenMsg: Set<string>;
+  /** shared with subagent transcripts: their tool calls and failures count for the session */
+  tracker: ToolTracker;
+  activity: Activity;
+}
+
+/** "API Error: 529 {…overloaded_error…}" → "API 529 overloaded_error" (groups as one issue). */
+function apiError(content: unknown): string {
+  const t = resultText(content);
+  const code = /API Error:?\s*(\d{3})/i.exec(t)?.[1];
+  const type = /"type"\s*:\s*"(\w+_error)"/.exec(t)?.[1] ?? /\b(overloaded|rate.?limit\w*|timeout|timed out|connection \w+)/i.exec(t)?.[1];
+  return code || type ? `API ${[code, type].filter(Boolean).join(' ')}` : oneLine(redact(clean(t)), 160) || 'API error';
 }
 
 /**
@@ -176,6 +188,8 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   };
   const models = parent?.models ?? new Set<string>();
   const seenMsg = parent?.seenMsg ?? new Set<string>();
+  const tracker = parent?.tracker ?? new ToolTracker();
+  const activity = parent?.activity ?? new Activity();
   const turns = parent ? undefined : new Turns();
 
   await eachJsonl(file, (o) => {
@@ -185,11 +199,15 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
       s.end = Math.max(s.end ?? ts, ts);
     }
     if (parent) {
-      if (o.type !== 'assistant') return;
+      // subagents: their model calls and tool results; prompts and titles belong to the main session
+      if (o.type !== 'assistant' && o.type !== 'user') return;
     } else {
+      activity.tick(ts);
       if (!cwd) cwd = str(o.cwd) ?? '';
       const branch = str(o.gitBranch);
       if (branch && branch !== 'HEAD') s.branch = clean(branch).slice(0, 200);
+      const v = str(o.version);
+      if (v && /^[\w.+-]{1,40}$/.test(v)) s.cliVersion = v;
     }
 
     switch (o.type) {
@@ -202,11 +220,14 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         if (typeof o.totalLinesRemoved === 'number') s.linesRemoved = num(o.totalLinesRemoved);
         break;
       case 'user': {
-        if (o.isSidechain) break;
         const c = o.message?.content;
+        for (const b of Array.isArray(c) ? c : []) if (b?.type === 'tool_result') tracker.end(b.tool_use_id, ts, b.is_error === true, b.content);
+        if (o.isSidechain || parent) break;
         const txt = typeof c === 'string' ? c : Array.isArray(c) ? c.find((b: any) => b?.type === 'text')?.text : undefined;
         const isToolResult = Array.isArray(c) && c.some((b: any) => b?.type === 'tool_result');
-        if (!isToolResult && !o.isMeta && !o.isCompactSummary) turns?.onPrompt(txt);
+        if (isToolResult) turns?.touch(ts);
+        if (typeof txt === 'string' && txt.startsWith('[Request interrupted')) tracker.event({ kind: 'interrupted', text: 'interrupted by you', ts });
+        if (!isToolResult && !o.isMeta && !o.isCompactSummary) turns?.onPrompt(txt, ts, false); // prompt list comes from history.jsonl
         if (!isToolResult && typeof txt === 'string' && txt) {
           s.userMessages!++;
           if (!s.firstPrompt && !txt.startsWith('<')) s.firstPrompt = oneLine(redact(txt), 200); // redact BEFORE truncating
@@ -218,12 +239,15 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         if (!m || typeof m !== 'object') break;
         const model = safeKey(m.model);
         if (model && !model.startsWith('<')) models.add(model);
+        if (o.isApiErrorMessage === true) tracker.event({ kind: 'api', text: apiError(m.content), ts });
+        turns?.touch(ts);
         for (const b of Array.isArray(m.content) ? m.content : []) {
-          if (!o.isSidechain && b?.type === 'text') turns?.onReply(b.text, ts);
+          if (!o.isSidechain && b?.type === 'text' && o.isApiErrorMessage !== true) turns?.onReply(b.text, ts);
           if (b?.type === 'tool_use') {
             s.toolCalls!++;
             const name = safeKey(b.name);
             if (name) s.topTools![name] = (s.topTools![name] ?? 0) + 1;
+            tracker.start(b.id, b.name, ts, b.input);
           }
         }
         // one API message may be split over several records: count usage once per message id
@@ -264,5 +288,5 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   if (turns) Object.assign(s, turns.result());
   if (parent) return parent;
   if (!cwd) return undefined;
-  return { cwd, session: s, models, seenMsg };
+  return { cwd, session: s, models, seenMsg, tracker, activity };
 }

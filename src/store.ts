@@ -81,9 +81,12 @@ function sanitize(e: any): Entry | undefined {
   const s = e?.session;
   if (!s || typeof e.path !== 'string' || !validSessionId(s.id)) return undefined;
   if (!isTool(s.tool)) return undefined;
-  const { firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, title, ...rest } = s;
-  void firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived;
-  return { path: e.path, seenAt: Number(e.seenAt) || 0, session: { ...rest, title: text(title) } };
+  const { firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, title, events, turnMs, commits, maxRepeat, ...rest } = s;
+  void firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, events, turnMs;
+  // keep numbers; commits without their subjects, loops without the command
+  const keptCommits = Array.isArray(commits) ? commits.filter((c: any) => /^[0-9a-f]{7,40}$/.test(c?.hash)).slice(0, 100).map((c: any) => ({ hash: c.hash, ts: Number(c.ts) || undefined })) : undefined;
+  const loop = maxRepeat && typeof maxRepeat.tool === 'string' ? { tool: text(maxRepeat.tool) ?? '', count: Number(maxRepeat.count) || 0, ts: Number(maxRepeat.ts) || undefined } : undefined;
+  return { path: e.path, seenAt: Number(e.seenAt) || 0, session: { ...rest, title: text(title), commits: keptCommits?.length ? keptCommits : undefined, maxRepeat: loop } };
 }
 
 export function loadStore(): Stored {
@@ -191,12 +194,12 @@ export function purge(): boolean {
 
 export const STORE_FILE = FILE;
 
-/** ~/.airecall/summaries: where `airecall summarize` runs the agent and it saves its report.
- *  Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
-export function summariesDir(): string | undefined {
+/** ~/.airecall/summaries (or /asks): where `airecall summarize` / `ask` run the agent and it saves its
+ *  report. Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
+export function summariesDir(name: 'summaries' | 'asks' = 'summaries'): string | undefined {
   try {
     if (!safeDir(true)) return undefined;
-    const dir = path.join(DIR, 'summaries');
+    const dir = path.join(DIR, name);
     let st = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (!st) {
       fs.mkdirSync(dir, { mode: 0o700 });

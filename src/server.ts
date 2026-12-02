@@ -8,8 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
 import { buildHandoff, writeHandoff } from './handoff.ts';
 import { HANDOFF_PROMPT, TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
-import { buildHistory, corpusInRange, historyMarkdown, makeRange, summaryPrompt } from './history.ts';
+import { ASK_PROMPT, buildHistory, corpusInRange, historyMarkdown, makeRange, questionFile, summaryPrompt } from './history.ts';
 import { summariesDir } from './store.ts';
+import { computeHealth, parseBudgets } from './health.ts';
+import { buildTrace, canTrace } from './trace.ts';
+import { writeInto } from './handoff.ts';
+import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { computeStats } from './stats.ts';
@@ -58,8 +62,11 @@ function detail(p: Project) {
   return {
     ...p,
     display: tildify(p.path),
-    sessions: p.sessions.map((s) => ({
+    // events/turnMs feed `airecall health`; the page only needs the counts
+    sessions: p.sessions.map(({ events, turnMs, ...s }) => ({
       ...s,
+      failures: events?.filter((e) => e.kind === 'tool' || e.kind === 'api').length || undefined,
+      traceable: canTrace(s) || undefined,
       resume: p.exists && !s.archived && s.tool !== 'vscode-copilot' ? resumeCommand(p.path, s.tool, s.id) : undefined,
     })),
     resume: p.exists ? resumeCommand(p.path, 'claude') : undefined,
@@ -195,6 +202,16 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           }
           handoff = true;
           prompt = HANDOFF_PROMPT;
+        } else if (body.action === 'ask') {
+          // the question goes in ~/.airecall/asks/QUESTION.md; the agent gets the fixed ASK_PROMPT
+          if (body.where !== 'window') throw new HttpError(400, 'questions open in a new window');
+          const q = typeof body.question === 'string' ? clean(body.question).trim() : '';
+          if (!q || q.length > 4000) throw new HttpError(400, 'question must be 1-4000 characters');
+          const d = summariesDir('asks');
+          if (!d) throw new HttpError(400, 'cannot use ~/.airecall/asks');
+          writeInto(d, 'QUESTION.md', questionFile(q));
+          dir = d;
+          prompt = ASK_PROMPT;
         } else if (body.action === 'summary') {
           // an agent in ~/.airecall/summaries reads `airecall history` for the range and writes a report
           if (body.where !== 'window') throw new HttpError(400, 'summaries open in a new window');
@@ -242,6 +259,20 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         const r = from || to ? makeRange({ from, to }) : undefined;
         if (typeof r === 'string') throw new HttpError(400, r);
         return json(res, { q, results: search(scan.projects, r ? corpusInRange(scan.corpus, r) : scan.corpus, q).slice(0, 100) });
+      }
+      case 'GET /api/health': {
+        const scan = await getScan(url.searchParams.has('refresh'));
+        const days = Math.min(3650, Math.max(0, Math.floor(Number(url.searchParams.get('days')) || 0)));
+        const r = days ? makeRange({ days }) : undefined;
+        if (typeof r === 'string') throw new HttpError(400, r);
+        return json(res, computeHealth(scan.projects, r, parseBudgets(process.env.AIRECALL_BUDGET)));
+      }
+      case 'GET /api/trace': {
+        const scan = await getScan();
+        const p = scan.projects.find((x) => x.id === url.searchParams.get('id'));
+        const s = p?.sessions.find((x) => x.id === url.searchParams.get('session'));
+        if (!s || !canTrace(s)) throw new HttpError(404, 'no timeline for this session');
+        return json(res, await buildTrace(s));
       }
       case 'GET /api/history': {
         // date-range history: totals for the dialog, markdown to copy, the prompt an agent gets

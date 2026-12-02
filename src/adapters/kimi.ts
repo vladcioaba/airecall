@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Contribution, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, dict, eachJsonl, join, oneLine, readJson, readText, redact, str, text, toMs, Turns } from '../util.ts';
+import { HOME, dict, eachJsonl, join, oneLine, readJson, readText, redact, str, text, toMs, Activity, Turns } from '../util.ts';
 
 const ROOT = process.env.KIMI_CODE_HOME || join(HOME, '.kimi-code');
 
@@ -35,6 +35,7 @@ export async function scanKimi(): Promise<Contribution[]> {
     s.start = toMs(state.createdAt);
     s.end = toMs(state.updatedAt) ?? s.start;
     const turns = new Turns();
+    const activity = new Activity();
     const wire = join(real, 'agents', 'main', 'wire.jsonl');
     if (fs.lstatSync(wire, { throwIfNoEntry: false })?.isFile()) {
       await eachJsonl(wire, (o) => {
@@ -42,6 +43,7 @@ export async function scanKimi(): Promise<Contribution[]> {
           const t = o.message.content.map((c: any) => (c?.type === 'text' && typeof c.text === 'string' ? c.text : '')).join('');
           if (!t.trim()) return;
           const ts = toMs(o.timestamp ?? o.ts);
+          activity.tick(ts);
           if (o.message.role === 'user') {
             s.userMessages!++;
             turns.onPrompt(t, ts);
@@ -53,7 +55,7 @@ export async function scanKimi(): Promise<Contribution[]> {
         } else if (o?.type === 'context.append_loop_event' && o.event?.type === 'tool.call') s.toolCalls!++;
       });
     }
-    Object.assign(s, turns.result());
+    Object.assign(s, turns.result(), { activeDaily: activity.result() });
     s.title ??= s.firstPrompt ? oneLine(s.firstPrompt, 80) : undefined;
     const c = byPath.get(cwd) ?? byPath.set(cwd, { path: cwd, tools: ['kimi'], sessions: [], prompts: [], promptCount: 0 }).get(cwd)!;
     c.sessions!.push(s);

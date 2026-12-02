@@ -65,12 +65,18 @@ async function load(refresh = false) {
     if (data.errors?.length) toast('Some sources failed: ' + data.errors.join('; '));
     renderChips();
     renderList();
-    const [hid, htab] = decodeURIComponent(location.hash.slice(1)).split('/');
+    const [hid, htab, hsess] = decodeURIComponent(location.hash.slice(1)).split('/');
     if (hid === 'stats') showStats(Number(htab) || 0);
+    else if (hid === 'health') showHealth(htab === undefined ? 30 : Number(htab) || 0);
     else if (hid === 'discover' && !refresh) showDiscover();
     else if (hid === 'new' && !refresh) showNewProject();
     else if (hid === 'summary' && !refresh) showSummary();
     else {
+      if (hid === 'trace' && htab && hsess && !refresh) {
+        state.tab = 'sessions';
+        select(htab, false).then(() => state.detail && showTrace(state.detail, hsess));
+        return;
+      }
       if (hid === 'handoff' && htab && !refresh) { state.tab = 'overview'; select(htab, false).then?.(() => showHandoff(state.detail)); return; }
       if (htab) state.tab = htab;
       if (hid && state.projects.some((p) => p.id === hid)) select(hid, false);
@@ -88,6 +94,7 @@ async function select(id, push = true) {
   state.selected = id;
   state.view = 'project';
   $('#stats-btn').setAttribute('aria-pressed', 'false');
+  $('#health-btn').setAttribute('aria-pressed', 'false');
   if (push) setHash();
   document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', String(el.dataset.id === id)));
   $(`.item[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -359,7 +366,8 @@ function sessionsPane(p) {
                   <div class="s-title">${s.running ? '<span class="dot" style="display:inline-block;margin-right:6px"></span>' : ''}${esc(s.title ?? '(untitled)')}${s.archived ? ' <span class="badge" style="--c:var(--faint)" title="Transcript deleted by the agent; summary kept by airecall">archived</span>' : ''}</div>
                   ${s.firstPrompt && s.firstPrompt !== s.title ? `<div class="s-sub">${esc(trunc(s.firstPrompt, 140))}</div>` : ''}
                   ${s.lastReply ? `<div class="rr-reply" title="Last lines of the agent's last reply">${esc(tail(plain(s.lastReply), 220))}</div>` : ''}
-                  <div class="s-sub mono">${esc(s.id)}${s.branch ? ' · ⎇ ' + esc(s.branch) : ''}${s.models?.length ? ' · ' + esc(s.models.join(', ')) : ''}${s.linesAdded ? ` · +${s.linesAdded}/−${s.linesRemoved ?? 0}` : ''}</div>
+                  <div class="s-sub mono">${esc(s.id)}${s.branch ? ' · ⎇ ' + esc(s.branch) : ''}${s.models?.length ? ' · ' + esc(s.models.join(', ')) : ''}${s.linesAdded ? ` · +${s.linesAdded}/−${s.linesRemoved ?? 0}` : ''}${s.cliVersion ? ' · v' + esc(s.cliVersion) : ''}</div>
+                  ${sessionSignals(s)}
                 </td>
                 <td><span class="badge ${s.tool}">${TOOL_SHORT[s.tool]}</span></td>
                 <td style="white-space:nowrap" title="${s.start ? new Date(s.start).toLocaleString() : ''}">${rel(s.end ?? s.start)}<div class="s-sub">${dur(s.start, s.end)}</div></td>
@@ -371,13 +379,124 @@ function sessionsPane(p) {
                   ? state.pick
                     ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume here</button>`
                     : `<button class="btn small" data-act="copy" data-text="${esc(resumeCmd(p, s))}">Copy resume</button>`
-                  : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}</td>
+                  : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}</td>
               </tr>`;
             })
             .join('')}
         </tbody>
       </table>
-    </div>`;
+    </div><div id="viewer"></div>`;
+}
+
+/** Failures, loops and commits under a session row. */
+function sessionSignals(s) {
+  const st = Object.values(s.toolStats ?? {});
+  const fails = st.reduce((n, x) => n + (x.errors || 0), 0), denied = st.reduce((n, x) => n + (x.denied || 0), 0);
+  const bits = [];
+  if (fails) bits.push(`<span class="sig bad" title="Tool calls that failed">${fails} failed tool call${fails === 1 ? '' : 's'}</span>`);
+  if (denied) bits.push(`<span class="sig warn" title="Tool calls denied by you or a permission rule">${denied} denied</span>`);
+  if (s.maxRepeat?.count >= 5) bits.push(`<span class="sig warn" title="${esc(s.maxRepeat.detail ?? '')}">same ${esc(s.maxRepeat.tool)} call ${s.maxRepeat.count}× in a row</span>`);
+  if (s.commits?.length) bits.push(`<span class="sig" title="${esc(s.commits.map((c) => [c.hash?.slice(0, 9), c.subject].filter(Boolean).join(' ')).join('\n'))}">${s.commits.length} commit${s.commits.length === 1 ? '' : 's'}: ${esc(trunc(s.commits.at(-1).subject ?? s.commits.at(-1).hash ?? '', 60))}</span>`);
+  return bits.length ? `<div class="sigs">${bits.join('')}</div>` : '';
+}
+
+// ---------- session timeline (agent tracing) ----------
+const ms2 = (ms) => (ms == null ? '' : ms < 1000 ? `${Math.round(ms)}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m${String(Math.round((ms % 60_000) / 1000)).padStart(2, '0')}s`);
+async function showTrace(p, sessionId) {
+  $('#viewer').innerHTML = '<div class="card viewer"><p class="muted" style="padding:12px 16px">Reading the transcript…</p></div>';
+  const r = await api(`/api/trace?id=${encodeURIComponent(p.id)}&session=${encodeURIComponent(sessionId)}`).catch(() => null);
+  if (!r?.ok) return void ($('#viewer').innerHTML = '<div class="card viewer"><p class="muted" style="padding:12px 16px">No timeline for this session.</p></div>');
+  const t = await r.json();
+  state.trace = t;
+  renderTrace(30);
+  $('#viewer').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function renderTrace(show) {
+  const t = state.trace;
+  const turns = t.turns.slice(-show);
+  const fails = (u) => u.spans.filter((s) => s.error).length;
+  $('#viewer').innerHTML = `<div class="card viewer trace">
+    <header><span>Timeline · ${esc(trunc(t.title ?? t.id, 60))} · ${t.turns.length} request${t.turns.length === 1 ? '' : 's'} · ≈ ${usd(t.cost)}</span><button class="btn small" data-act="close-viewer">Close</button></header>
+    ${t.turns.length > turns.length ? `<button class="btn small more" data-act="trace-more">Show ${Math.min(30, t.turns.length - turns.length)} earlier requests</button>` : ''}
+    ${turns.map((u, i) => {
+      const dur = Math.max(1, u.end - u.start);
+      return `<details class="turn" ${i === turns.length - 1 ? 'open' : ''}>
+        <summary><span class="t-when mono">${esc(new Date(u.start).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</span><span class="t-prompt">${esc(trunc(u.prompt, 160))}</span><span class="t-meta">${ms2(u.end - u.start)} · ≈ ${usd(u.cost)}${fails(u) ? ` · <b class="bad-text">${fails(u)} failed</b>` : ''}${u.interrupted ? ' · interrupted' : ''}</span></summary>
+        <div class="wf">${u.spans.map((s) => {
+          const left = ((s.start - u.start) / dur) * 100, width = Math.max(0.6, (((s.end ?? s.start) - s.start) / dur) * 100);
+          const cls = s.error ? 'err' : s.denied ? 'den' : s.kind;
+          const label = s.kind === 'llm' ? `${esc(s.name)}${s.tokens ? ` <span class="muted">out ${compact(s.tokens.output)}</span>` : ''}` : `<b>${esc(s.name)}</b> <span class="muted">${esc(trunc(s.detail ?? '', 70))}</span>`;
+          return `<div class="wf-row ${cls}" title="${esc([s.kind === 'llm' ? s.model : s.detail, s.result].filter(Boolean).join('\n'))}"><div class="wf-label">${s.subagent ? '<span class="muted">↳ </span>' : ''}${label}</div><div class="wf-track"><span style="left:${Math.min(left, 99.4)}%;width:${Math.min(width, 100 - Math.min(left, 99.4))}%"></span></div><div class="wf-dur">${s.end != null ? ms2(s.end - s.start) : '—'}${s.error ? ' ✗' : s.denied ? ' ⊘' : ''}</div></div>`;
+        }).join('')}</div>
+        ${u.reply ? `<div class="rr-reply t-reply">${esc(tail(plain(u.reply), 400))}</div>` : ''}
+      </details>`;
+    }).join('')}
+  </div>`;
+}
+
+// ---------- agent health (Sentry-style, local) ----------
+const pct = (x) => (x * 100 >= 10 ? (x * 100).toFixed(0) : (x * 100).toFixed(1)) + '%';
+async function showHealth(days = state.healthDays ?? 30) {
+  state.view = 'health';
+  state.healthDays = days;
+  state.selected = null;
+  document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
+  $('#health-btn').setAttribute('aria-pressed', 'true');
+  $('#stats-btn').setAttribute('aria-pressed', 'false');
+  document.querySelector('.app').classList.add('has-detail');
+  history.replaceState(null, '', '#health/' + days);
+  const h = await (await api('/api/health' + (days ? '?days=' + days : ''))).json();
+  if (state.view !== 'health') return;
+  const t = h.totals;
+  const tools = h.tools.filter((x) => !x.server).sort((a, b) => b.calls - a.calls);
+  const cmp = (rows) => `<div class="card table-wrap"><table>
+    <thead><tr><th></th><th class="num">Sessions</th><th class="num">Requests</th><th class="num">$ / request</th><th class="num">Output / request</th><th class="num">Tool failures</th><th class="num">Median request</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td class="mono">${esc(r.key)}</td><td class="num">${r.sessions}</td><td class="num">${r.requests}</td><td class="num">${r.costPerRequest != null ? usd(r.costPerRequest) : '—'}</td><td class="num">${r.outputPerRequest != null ? compact(r.outputPerRequest) : '—'}</td><td class="num">${r.toolErrorRate != null ? pct(r.toolErrorRate) : '—'}</td><td class="num">${ms2(r.medianRequestMs) || '—'}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No data.</td></tr>'}</tbody></table></div>`;
+  $('#detail').innerHTML = `
+  <div class="wrap">
+    <button class="btn back" data-act="back">← Projects</button>
+    <div class="title-row">
+      <div><h2>Agent health</h2><div class="path">${days ? `last ${days} days` : 'all time'} · from the agents' own transcripts (Claude Code has the most detail) · nothing leaves your machine</div></div>
+      <div class="actions seg" role="group" aria-label="Time window">${[[7, '7d'], [30, '30d'], [90, '90d'], [0, 'All']].map(([d, l]) => `<button data-hdays="${d}" aria-pressed="${days === d}">${l}</button>`).join('')}</div>
+    </div>
+    ${h.alerts.length ? `<div class="alerts">${h.alerts.map((a) => `<div class="alert ${a.level}">${a.level === 'over' ? '✖' : '⚠'} ${esc(a.text)}</div>`).join('')}</div>` : ''}
+    <div class="stats">
+      ${stat('Tool calls', compact(t.toolCalls), `${t.sessions} sessions`)}
+      ${stat('Failed', t.toolErrors, t.toolCalls ? pct(t.toolErrors / t.toolCalls) + ' of tool calls' : '')}
+      ${stat('Denied', t.denied, 'by you or a rule')}
+      ${stat('API errors', t.apiErrors, `${t.interrupts} interruptions`)}
+    </div>
+    <h3 class="section-title">Issues <span class="muted small">· failures grouped across sessions</span></h3>
+    <div class="card table-wrap"><table class="wide">
+      <thead><tr><th class="num">Count</th><th>Issue</th><th>Where</th><th>Last seen</th></tr></thead>
+      <tbody>${h.issues.slice(0, 60).map((g) => `<tr>
+        <td class="num"><b>${g.count}</b></td>
+        <td><div class="s-title"><span class="badge" style="--c:${g.kind === 'tool' || g.kind === 'api' ? 'var(--bad, #d9534f)' : 'var(--faint)'}">${esc(g.tool ?? g.kind)}</span> ${esc(trunc(g.title, 140))}</div>${g.detail ? `<div class="s-sub mono">${esc(trunc(g.detail, 140))}</div>` : ''}</td>
+        <td class="small">${esc(g.projects.slice(0, 3).join(', '))}${g.projects.length > 3 ? ` +${g.projects.length - 3}` : ''}<div class="s-sub">${g.sessions} session${g.sessions === 1 ? '' : 's'} · ${esc(g.agents.join(', '))}</div></td>
+        <td style="white-space:nowrap">${g.lastSeen ? rel(g.lastSeen) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No failures in this window.</td></tr>'}</tbody>
+    </table></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px">
+      <div>
+        <h3 class="section-title">Tools</h3>
+        <div class="card table-wrap"><table>
+          <thead><tr><th>Tool</th><th class="num">Calls</th><th class="num">Failed</th><th class="num">Rate</th><th class="num">Avg time</th></tr></thead>
+          <tbody>${tools.slice(0, 25).map((x) => `<tr><td class="mono">${esc(x.name)}</td><td class="num">${fmt(x.calls)}</td><td class="num ${x.errors ? 'bad-text' : ''}">${x.errors}</td><td class="num">${pct(x.errorRate)}</td><td class="num" title="call to result, including any wait for your approval">${ms2(x.avgMs) || '—'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No tool calls.</td></tr>'}</tbody>
+        </table></div>
+      </div>
+      <div>
+        <h3 class="section-title">MCP servers</h3>
+        <div class="card table-wrap"><table>
+          <thead><tr><th>Server</th><th class="num">Calls</th><th class="num">Failed</th><th class="num">Rate</th><th>Used in</th></tr></thead>
+          <tbody>${h.mcp.map((m) => `<tr><td class="mono" title="${esc(m.tools.join(', '))}">${esc(m.server)}<div class="s-sub">${m.tools.length} tool${m.tools.length === 1 ? '' : 's'}</div></td><td class="num">${fmt(m.calls)}</td><td class="num ${m.errors ? 'bad-text' : ''}">${m.errors}</td><td class="num">${m.calls ? pct(m.errorRate) : '—'}</td><td class="small">${m.calls ? esc(m.projects.slice(0, 3).join(', ')) : `<span class="muted">configured in ${m.configuredIn}, never called</span>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No MCP servers seen.</td></tr>'}</tbody>
+        </table></div>
+      </div>
+    </div>
+    <h3 class="section-title">Models <span class="muted small">· per request, whole sessions</span></h3>
+    ${cmp(h.models)}
+    <h3 class="section-title">Agent versions <span class="muted small">· did an upgrade change cost or failures?</span></h3>
+    ${cmp(h.versions)}
+    <p class="note">Budgets and alerts: set <code>AIRECALL_BUDGET="day=20,week=100,month=300"</code> before starting airecall; <code>airecall check</code> prints the same alerts for cron or a status line. Export for Sentry, Grafana or Langfuse: <code>airecall export --format otel &gt; traces.json</code>.</p>
+  </div>`;
 }
 
 function promptsPane(p) {
@@ -419,6 +538,7 @@ const usd = (n) => (n >= 100 ? '$' + n.toFixed(0) : n >= 1 ? '$' + n.toFixed(2) 
 async function showStats(days = state.statsDays) {
   state.view = 'stats';
   state.statsDays = days;
+  $('#health-btn').setAttribute('aria-pressed', 'false');
   state.selected = null;
   document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
   $('#stats-btn').setAttribute('aria-pressed', 'true');
@@ -594,6 +714,7 @@ $('#sort').addEventListener('change', (e) => {
   renderList();
 });
 $('#stats-btn').addEventListener('click', () => showStats());
+$('#health-btn').addEventListener('click', () => showHealth());
 $('#chips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip');
   if (!b) return;
@@ -609,6 +730,8 @@ $('#list').addEventListener('click', (e) => {
 $('#detail').addEventListener('click', async (e) => {
   const seg = e.target.closest('[data-days]');
   if (seg) return showStats(Number(seg.dataset.days) || 0);
+  const hseg = e.target.closest('[data-hdays]');
+  if (hseg) return showHealth(Number(hseg.dataset.hdays) || 0);
   const row = e.target.closest('tr[data-id]');
   if (row) return select(row.dataset.id);
   const tab = e.target.closest('.tab');
@@ -656,6 +779,12 @@ $('#detail').addEventListener('click', async (e) => {
     case 'close-viewer':
       $('#viewer').innerHTML = '';
       break;
+    case 'trace':
+      showTrace(p, b.dataset.session);
+      break;
+    case 'trace-more':
+      renderTrace(Math.min(state.trace.turns.length, $('#viewer').querySelectorAll('.turn').length + 30));
+      break;
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -666,6 +795,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { $('#q').blur(); }
   else if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load(true);
   else if (e.key === 's' && !e.metaKey && !e.ctrlKey) showStats();
+  else if (e.key === 'h' && !e.metaKey && !e.ctrlKey) showHealth();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const ids = visible().map((p) => p.id);
@@ -809,6 +939,11 @@ function showSummary() {
       <button class="btn" data-act="sum-copy" data-what="prompt" title="Paste into an agent that is already running">Copy prompt</button>
       <button class="btn primary" data-act="sum-go">New window</button>
     </div>
+    <div class="ask">
+      <label class="field">Or ask anything about your AI coding history
+        <div class="row"><input id="ask-q" type="text" maxlength="4000" placeholder="Which project took most of my time in Q3? What broke most often last month?" autocomplete="off"><button class="btn" data-act="ask-go">Ask</button></div>
+      </label>
+    </div>
     <p class="muted small">Any agent can do this on its own: tell it to run <code>airecall history --from YYYY-MM-DD --to YYYY-MM-DD</code> and <code>airecall search &lt;words&gt; --from … --to …</code>. In a terminal: <code>airecall summarize last-quarter</code> (or <code>q3</code>, <code>3m</code>, <code>this-year</code>…).</p>`);
   loadSummary();
 }
@@ -847,7 +982,7 @@ async function launch(body, label) {
     document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
     setTimeout(() => window.close(), 400);
   } else if (res.prompted) toast(`Opening ${label} in a new window…`);
-  else if (body.action === 'summary' && res.prompt) {
+  else if ((body.action === 'summary' || body.action === 'ask') && res.prompt) {
     try { await navigator.clipboard.writeText(res.prompt); toast(`Opening ${label}: paste the prompt (copied)`); }
     catch { toast(`Opening ${label}: paste this: ${res.prompt}`); }
   } else toast(`Opening ${label}: ask it to read .airecall/HANDOFF.md`);
@@ -890,6 +1025,9 @@ async function choose(p, sessionId) {
 }
 
 initPick().then(load).then(() => {
+  api('/api/health?days=7').then((r) => (r.ok ? r.json() : null)).then((h) => {
+    if (h?.alerts?.length) { $('#health-btn').classList.add('has-alert'); $('#health-btn').title = `${h.alerts.length} alert${h.alerts.length === 1 ? '' : 's'}: ${h.alerts[0].text}`; }
+  }).catch(() => {});
   const q = new URLSearchParams(location.search).get('q');
   if (q) { $('#q').value = q; onQuery(q); }
 });
@@ -939,6 +1077,12 @@ $('#modal').addEventListener('click', async (e) => {
       const h = state.summary;
       if (!h) return toast('Still loading…');
       return copy(b.dataset.what === 'prompt' ? h.prompt : h.markdown);
+    }
+    case 'ask-go': {
+      const q = $('#ask-q').value.trim();
+      if (!q) return toast('Type a question first');
+      const tool = $('#sum-tool').value;
+      return launch({ action: 'ask', question: q, tool, where: 'window' }, TOOL_LABEL[tool] ?? tool);
     }
     case 'sum-go': {
       const tool = $('#sum-tool').value;

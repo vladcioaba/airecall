@@ -12,6 +12,13 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
 - **Summarize…** picks a date range and starts an AI tool that reads your history for those days
   (`airecall history`) and writes a report per project. AI agents can query AI Recall the same way
   on their own: see [For AI agents](#for-ai-agents).
+- **Agent health** (⚠, `airecall health`): tool and MCP server failure rates, failures grouped into
+  issues across sessions, models and agent versions compared per request, and alerts for budgets,
+  cost spikes, agents stuck in a loop and failing tools (`airecall check` for cron or a status line).
+- **Timeline** (Sessions tab, `airecall trace <id>`): each request with its model and tool calls,
+  time, tokens, cost and failures. **Timesheet**: active hours per project per day. **Export**:
+  eval JSONL or OpenTelemetry GenAI traces for Sentry, Grafana or Langfuse. Commits made by an
+  agent show on its session.
 - **Discover CLIs** lists the tools AI Recall knows, with their pages and official install commands.
   The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
@@ -51,6 +58,9 @@ everything it reads as hostile:
 - **Handoff file:** only when you click **Continue in…**, airecall writes `<project>/.airecall/HANDOFF.md`
   and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
   The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
+- **Observability:** everything is computed locally from transcripts. `export` writes to stdout only
+  and leaves prompt/command text out unless you pass `--content`. airecall's index keeps tool counts,
+  commit hashes and active time, never failure messages, commit messages or commands.
 - **History and summaries:** read-only output on stdout. AI Recall never calls a model: `summarize` starts
   the tool you choose with a fixed sentence holding two validated dates, in `~/.airecall/summaries`
   (folder 0700, refused if it is a symlink or not yours).
@@ -104,6 +114,12 @@ airecall history [filter] --from 2026-11-24 --to 2026-11-30   # what you did, pe
 airecall history --period q3 --brief                         # overview of a long range
 airecall summarize last-quarter   # start an AI tool that reads that history and writes a report
                                # (q1…q4, 2025-q3, 3m, past 6 months, last-month, this-year, 2026-11…)
+airecall ask "what broke most often last month?"   # an AI tool answers from your history
+airecall health [--period 30d]    # tools, MCP servers, grouped failures, models/versions, alerts
+airecall check                    # alerts only; exit 1 if any (AIRECALL_BUDGET="day=20,week=100")
+airecall trace <session-id>       # a session's timeline (Claude Code)
+airecall timesheet --period last-week   # active hours per project per day
+airecall export --format otel > traces.json   # or --format evals; stdout only
 airecall show <filter|#>          # terminal only: details
 airecall stats [filter] [--days N] # terminal only: tokens + cost by tool, model, project, day
 airecall pick [filter]            # terminal only: numbered picker, prints the path
@@ -146,6 +162,25 @@ agent to read the `--brief` overview first, then one project at a time.
 it starts the tool in `~/.airecall/summaries` with a fixed prompt to run those commands and save
 `summary-<from>-to-<to>.md` there. Tools without an opening-prompt flag start empty and you paste the
 prompt (`--print` shows it). What the agent reads goes to its model provider, like anything you type into it.
+
+## Agent observability
+
+Like Sentry's AI agent monitoring, but for the coding agents on your machine and without an SDK: the
+agents already record every model call, tool call and failure in their transcripts.
+
+| | What it shows | Where |
+|---|---|---|
+| Tools & MCP servers | calls, failures, calls denied (by you or a permission rule), time to result; MCP servers configured but never called | ⚠ view, `airecall health` |
+| Issues | failures grouped across sessions (same tool, same message once numbers, paths and ids are ignored), with count, sessions, projects, first/last seen | ⚠ view, `airecall health` |
+| Models & versions | per request: cost, output tokens, tool failure rate, median time. Did an agent upgrade change anything? | ⚠ view, `airecall health` |
+| Alerts | budgets (`AIRECALL_BUDGET="day=20,week=100,month=300"` or `--budget-day`), today vs the 7-day average, the same tool call 5+ times in a row, tools failing 30%+, API error bursts | ⚠ view (dot on the button), `airecall check` |
+| Timeline | each request → model calls (tokens, cost) → tool calls (time, failure) | Sessions tab → Timeline, `airecall trace` |
+| Commits | commits an agent made, read from `git commit` output (git itself is never run) | session rows, `history`, handoffs |
+| Active time | transcript activity up to 15 minutes apart, per project per day | `airecall timesheet`, `history` |
+| Export | eval JSONL (first request → final reply, cost, failures) or OTLP/JSON GenAI spans (`invoke_agent`, `chat`, `execute_tool`); prompt and command text only with `--content` | `airecall export` |
+
+Claude Code transcripts carry the most detail (timings, failures, denials, versions, commits); Copilot
+CLI, Codex and Gemini CLI give calls and failures; the others give counts.
 
 ## Data sources
 
@@ -191,7 +226,10 @@ src/adapters/*.ts      one reader per tool (claude, copilot, vscode, codex, gemi
 tools.json             the tool catalog: names, links, install, start/resume/handoff commands
 src/tools.ts           loads + validates tools.json
 src/handoff.ts         builds and writes .airecall/HANDOFF.md
-src/history.ts         date-range history (airecall history), date-limited search, the summarize prompt
+src/history.ts         date-range history (airecall history), periods, timesheet, summarize/ask prompts
+src/health.ts          tools, MCP servers, grouped issues, model/version comparison, alerts
+src/trace.ts           session timeline from a Claude Code transcript
+src/export.ts          eval JSONL and OpenTelemetry GenAI (OTLP/JSON) export
 src/search.ts          full-text corpus + ranking
 src/store.ts           ~/.airecall session index (survives transcript cleanup; retention + forget/purge)
 src/resume.ts          the single validated builder for resume commands / shell handoff
