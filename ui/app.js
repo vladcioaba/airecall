@@ -1018,7 +1018,7 @@ async function loadSummary() {
   const r = await api(`/api/history?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`).catch(() => null);
   if (seq !== sumSeq || !$('#sum-info')) return;
   if (!r?.ok) {
-    $('#sum-info').textContent = r ? (await r.json().catch(() => ({}))).error ?? 'Bad dates' : 'Could not reach the airecall server';
+    $('#sum-info').textContent = r ? (await errText(r)) || 'Bad dates' : 'Could not reach the airecall server';
     return;
   }
   const h = await r.json();
@@ -1031,14 +1031,31 @@ async function loadSummary() {
        <ul class="sum-days">${h.byDay.map((d) => `<li><span class="mono">${esc(new Date(d.day + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))}</span> ${d.projects.map((p) => `${esc(p.name)}${p.requests ? ` <span class="muted">(${p.requests})</span>` : ''}`).join(', ')}</li>`).join('')}</ul>`;
 }
 
+/** The server answers errors in plain text ("bad session", "not in pick mode"). */
+async function errText(r) {
+  try { return (await r.text()).slice(0, 200); } catch { return ''; }
+}
+
+/** The airecall that opened this page has exited: say so instead of failing click by click. */
+function pickerGone() {
+  if (!state.pick) return toast('Could not reach the airecall server. Is it still running?');
+  if (state.finished) return;
+  state.finished = true;
+  clearInterval(state.pingTimer);
+  document.body.innerHTML = '<div class="done"><h2>This picker has stopped</h2><p>The <code>airecall</code> that opened this page has finished: a project was already chosen, it was closed, or this tab sat asleep in the background for a few minutes.</p><p>Run <code>airecall</code> again in your terminal.</p></div>';
+}
+
 async function launch(body, label) {
   const r = await api('/api/launch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
-  if (!r?.ok) {
-    const msg = r ? (await r.json().catch(() => ({}))).error : '';
+  if (!r) return pickerGone();
+  if (!r.ok) {
+    const msg = await errText(r);
+    if (/needs the picker/.test(msg) && state.pick) return pickerGone();
     return toast(msg ? `Could not start: ${msg}` : 'Could not start');
   }
   const res = await r.json();
   closeModal();
+  if (body.where === 'here') { state.finished = true; clearInterval(state.pingTimer); }
   if (body.where === 'here') {
     document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
     setTimeout(() => window.close(), 400);
@@ -1066,21 +1083,38 @@ async function initPick() {
   $('.pick-close').addEventListener('click', closePick);
   // Heartbeat: lets the server notice a closed tab. Ping again as soon as a
   // throttled background tab becomes visible.
-  const ping = () => api('/api/ping', { method: 'POST', body: '{}' }).catch(() => {});
-  setInterval(ping, 3000);
+  // Two failed pings in a row = the server is gone (a sleeping tab wakes up to a stopped picker).
+  let misses = 0;
+  const ping = () => {
+    if (state.finished) return;
+    api('/api/ping', { method: 'POST', body: '{}' })
+      .then(() => (misses = 0))
+      .catch(() => { if (++misses >= 2) pickerGone(); });
+  };
+  state.pingTimer = setInterval(ping, 3000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
 }
 
 async function closePick() {
   const r = await api('/api/close', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null);
-  if (!r?.ok) return toast('Could not reach the airecall server');
+  if (!r) return pickerGone();
+  if (!r.ok) return toast(`Could not close: ${(await errText(r)) || 'error ' + r.status}`);
+  state.finished = true;
+  clearInterval(state.pingTimer);
   document.body.innerHTML = `<div class="done"><h2>Closed</h2><p>No project chosen. The airecall server has stopped — you can close this tab.</p></div>`;
   setTimeout(() => window.close(), 400); // works only if the browser allows it
 }
 
 async function choose(p, sessionId) {
   const r = await api('/api/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, sessionId }) }).catch(() => null);
-  if (!r?.ok) return toast('Could not hand off to terminal');
+  if (!r) return pickerGone();
+  if (!r.ok) {
+    const msg = await errText(r);
+    if (/not in pick mode/.test(msg)) return pickerGone();
+    return toast(`Could not resume: ${msg || 'error ' + r.status}`);
+  }
+  state.finished = true;
+  clearInterval(state.pingTimer);
   document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(p.name)}</h2><p class="muted mono">${esc(p.display)}</p><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
   setTimeout(() => window.close(), 400); // works only if the browser allows it
 }
