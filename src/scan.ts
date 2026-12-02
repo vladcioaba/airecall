@@ -36,6 +36,8 @@ export interface ScanResult {
   errors: string[];
   /** Search corpus per project id (includes full prompt history). */
   corpus: Map<string, Doc[]>;
+  /** Full prompt history per project id, newest first (Project.prompts is capped). */
+  history: Map<string, Prompt[]>;
 }
 
 export async function scanAll(): Promise<ScanResult> {
@@ -91,10 +93,12 @@ export async function scanAll(): Promise<ScanResult> {
   }
 
   const corpus = new Map<string, Doc[]>();
+  const history = new Map<string, Prompt[]>();
   for (const [key, p] of byPath) {
     try {
       const allPrompts = finalize(p);
       corpus.set(p.id, buildDocs(p, allPrompts));
+      history.set(p.id, allPrompts);
     } catch (e: any) {
       errors.push(`${p.name}: ${e?.message ?? e}`);
       byPath.delete(key);
@@ -102,7 +106,7 @@ export async function scanAll(): Promise<ScanResult> {
   }
 
   const projects = [...byPath.values()].sort((a, b) => b.lastActive - a.lastActive);
-  return { projects, scannedAt: Date.now(), durationMs: Date.now() - t0, errors, corpus };
+  return { projects, scannedAt: Date.now(), durationMs: Date.now() - t0, errors, corpus, history };
 }
 
 const realCache = new Map<string, string>();

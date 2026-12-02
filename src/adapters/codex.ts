@@ -35,7 +35,7 @@ export async function scanCodex(): Promise<Contribution[]> {
       if (p.type === 'message' && p.role === 'user') {
         s.userMessages!++;
         const text = Array.isArray(p.content) ? p.content.map((c: any) => c?.text ?? '').join(' ') : '';
-        turns.onPrompt(text);
+        turns.onPrompt(text, ts);
         if (!s.firstPrompt && text && !text.startsWith('<')) s.firstPrompt = oneLine(redact(text), 200);
       }
       if (p.type === 'message' && p.role === 'assistant') {
@@ -52,7 +52,8 @@ export async function scanCodex(): Promise<Contribution[]> {
     s.models = [...models];
     Object.assign(s, turns.result());
     s.title = s.firstPrompt ? oneLine(s.firstPrompt, 80) : undefined;
-    out.push({ path: cwd, tools: ['codex'], sessions: [s] });
+    const prompts = turns.prompts('codex');
+    out.push({ path: cwd, tools: ['codex'], sessions: [s], prompts, promptCount: prompts.length });
   }
   return out;
 }

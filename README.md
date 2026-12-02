@@ -9,6 +9,9 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
   (last request and reply, recent prompts, plans, memory, links to the full transcripts) and starts the
   next tool asking it to read that file first.
 - **New project** starts any installed tool in any folder.
+- **Summarize…** picks a date range and starts an AI tool that reads your history for those days
+  (`airecall history`) and writes a report per project. AI agents can query AI Recall the same way
+  on their own: see [For AI agents](#for-ai-agents).
 - **Discover CLIs** lists the tools AI Recall knows, with their pages and official install commands.
   The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
@@ -48,6 +51,9 @@ everything it reads as hostile:
 - **Handoff file:** only when you click **Continue in…**, airecall writes `<project>/.airecall/HANDOFF.md`
   and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
   The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
+- **History and summaries:** read-only output on stdout. AI Recall never calls a model: `summarize` starts
+  the tool you choose with a fixed sentence holding two validated dates, in `~/.airecall/summaries`
+  (folder 0700, refused if it is a symlink or not yours).
 - **Tool catalog:** `tools.json` ships with the package and is never fetched at runtime. Every entry is
   validated on load (plain-word commands, `https` links); a bad entry is skipped, not half-loaded.
   Install commands are only ever copied for you to run; airecall never installs anything.
@@ -93,6 +99,11 @@ airecall                          # browser picker; terminal waits. "Resume here
                                # port closes, the agent resumes in this terminal, in the project
 airecall list [filter] [--json]   # terminal only: all projects, newest first
 airecall search <words…>          # terminal only: paths, titles, memory, plans, every prompt
+                               # (--from / --to: only what happened in those days)
+airecall history [filter] --from 2026-11-24 --to 2026-11-30   # what you did, per project (markdown, --json)
+airecall history --period q3 --brief                         # overview of a long range
+airecall summarize last-quarter   # start an AI tool that reads that history and writes a report
+                               # (q1…q4, 2025-q3, 3m, past 6 months, last-month, this-year, 2026-11…)
 airecall show <filter|#>          # terminal only: details
 airecall stats [filter] [--days N] # terminal only: tokens + cost by tool, model, project, day
 airecall pick [filter]            # terminal only: numbered picker, prints the path
@@ -108,6 +119,33 @@ with the optional shell function). **New window** opens another terminal window 
 resumes the session there, keeping the picker open; on macOS the first use asks permission to control
 Terminal (or iTerm). **Close** or Ctrl+C cancels; a closed tab stops the picker about 2.5 minutes later.
 `airecall go --print` prints the command instead (e.g. `cd '/path' && claude --resume <id>`).
+
+## For AI agents
+
+AI Recall's interface for LLMs is its CLI: every coding agent can run shell commands, so nothing needs
+installing per tool. Ask your agent things like *"what did I work on last week?"* and tell it (or put
+in `CLAUDE.md` / `AGENTS.md`):
+
+```
+To see my past AI coding work, run (read-only, local):
+  airecall history --from YYYY-MM-DD --to YYYY-MM-DD     # per project: sessions, every request, last replies, cost
+  airecall history <project> --from … --to … --limit 500 # one project, all requests
+  airecall search <words> --from … --to …                # find where something was discussed
+  airecall list --json                                   # every project folder
+```
+
+Dates are local days (`YYYY-MM-DD`, `today`, `yesterday`; `--days N` = the last N days), or a named
+`--period`: `7d`, `2w`, `3m`, `1y`, `this-week`, `last-week`, `this-month`, `last-month`, `this-quarter`,
+`last-quarter`, `q1`…`q4` (the latest one that has started), `2025-q3`, `this-year`, `last-year`, `2026`,
+`2026-11`. `history` prints markdown written for both people and models (add `--json` for the data,
+`--brief` for an overview without request texts). It lists each session's transcript path, so an agent
+can open the full conversation when it needs more. For ranges over a month, `summarize` tells the
+agent to read the `--brief` overview first, then one project at a time.
+
+`airecall summarize <period> [--tool claude]` (or **Summarize…** in the dashboard) does this for you:
+it starts the tool in `~/.airecall/summaries` with a fixed prompt to run those commands and save
+`summary-<from>-to-<to>.md` there. Tools without an opening-prompt flag start empty and you paste the
+prompt (`--print` shows it). What the agent reads goes to its model provider, like anything you type into it.
 
 ## Data sources
 
@@ -153,6 +191,7 @@ src/adapters/*.ts      one reader per tool (claude, copilot, vscode, codex, gemi
 tools.json             the tool catalog: names, links, install, start/resume/handoff commands
 src/tools.ts           loads + validates tools.json
 src/handoff.ts         builds and writes .airecall/HANDOFF.md
+src/history.ts         date-range history (airecall history), date-limited search, the summarize prompt
 src/search.ts          full-text corpus + ranking
 src/store.ts           ~/.airecall session index (survives transcript cleanup; retention + forget/purge)
 src/resume.ts          the single validated builder for resume commands / shell handoff

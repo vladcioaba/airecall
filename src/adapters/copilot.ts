@@ -43,7 +43,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
       switch (e.type) {
         case 'user.message':
           s.userMessages!++;
-          turns.onPrompt(d.content);
+          turns.onPrompt(d.content, ts);
           if (!s.firstPrompt && typeof d.content === 'string') s.firstPrompt = oneLine(redact(d.content), 200);
           break;
         case 'assistant.message':
@@ -101,7 +101,8 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
     s.tokens = metricsUsage ?? { input: 0, output: outputTokens, cacheRead: 0, cacheWrite: 0 };
     if (Object.keys(usageDaily).length) s.usageDaily = usageDaily;
 
-    const contribution: Contribution = { path: cwd, tools: ['copilot-cli'], sessions: [s] };
+    const prompts = turns.prompts('copilot-cli');
+    const contribution: Contribution = { path: cwd, tools: ['copilot-cli'], sessions: [s], prompts, promptCount: prompts.length };
 
     const planPath = join(dir, 'plan.md');
     const plan = readText(planPath);

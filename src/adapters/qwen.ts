@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import type { Contribution, Session } from '../types.ts';
+import type { Contribution, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
 import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, readdir, redact, safeKey, str, text, toMs, Turns } from '../util.ts';
 
@@ -25,8 +25,10 @@ export async function scanQwen(): Promise<Contribution[]> {
       if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
       const r = await parse(file, name.slice(0, -6));
       if (!r) continue;
-      const c = byPath.get(r.cwd) ?? byPath.set(r.cwd, { path: r.cwd, tools: ['qwen'], sessions: [] }).get(r.cwd)!;
+      const c = byPath.get(r.cwd) ?? byPath.set(r.cwd, { path: r.cwd, tools: ['qwen'], sessions: [], prompts: [], promptCount: 0 }).get(r.cwd)!;
       c.sessions!.push(r.session);
+      for (const x of r.prompts) c.prompts!.push(x);
+      c.promptCount! += r.prompts.length;
     }
   }
   return [...byPath.values()];
@@ -35,7 +37,7 @@ export async function scanQwen(): Promise<Contribution[]> {
 const partsText = (m: any): string =>
   Array.isArray(m?.parts) ? m.parts.map((p: any) => (typeof p?.text === 'string' && !p.thought ? p.text : '')).join('') : '';
 
-async function parse(file: string, fileId: string): Promise<{ cwd: string; session: Session } | undefined> {
+async function parse(file: string, fileId: string): Promise<{ cwd: string; session: Session; prompts: Prompt[] } | undefined> {
   const s: Session = {
     tool: 'qwen',
     id: fileId,
@@ -64,7 +66,7 @@ async function parse(file: string, fileId: string): Promise<{ cwd: string; sessi
       const t = partsText(o.message);
       if (t.trim()) {
         s.userMessages!++;
-        turns.onPrompt(t);
+        turns.onPrompt(t, ts);
         if (!s.firstPrompt) s.firstPrompt = oneLine(redact(t), 200);
       }
     } else if (o.type === 'assistant') {
@@ -95,5 +97,5 @@ async function parse(file: string, fileId: string): Promise<{ cwd: string; sessi
   s.models = [...models];
   Object.assign(s, turns.result());
   s.title ??= s.firstPrompt ? oneLine(clean(s.firstPrompt), 80) : undefined;
-  return { cwd, session: s };
+  return { cwd, session: s, prompts: turns.prompts('qwen') };
 }

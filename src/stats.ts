@@ -9,12 +9,12 @@ export interface Cost {
   estimated?: number;
 }
 
-/** Usage per model for one session, optionally limited to days >= sinceDay. */
-export function sessionUsage(s: Session, sinceDay?: string): Map<string, Usage> {
+/** Usage per model for one session, optionally limited to days sinceDay..untilDay (inclusive). */
+export function sessionUsage(s: Session, sinceDay?: string, untilDay?: string): Map<string, Usage> {
   const out = new Map<string, Usage>();
   if (s.usageDaily && Object.keys(s.usageDaily).length) {
     for (const [day, models] of Object.entries(s.usageDaily)) {
-      if (sinceDay && day < sinceDay) continue;
+      if ((sinceDay && day < sinceDay) || (untilDay && day > untilDay)) continue;
       for (const [raw, u] of Object.entries(models ?? {})) {
         const model = safeKey(raw);
         if (model) addUsage(out.get(model) ?? out.set(model, emptyUsage()).get(model)!, u);
@@ -25,19 +25,20 @@ export function sessionUsage(s: Session, sinceDay?: string): Map<string, Usage> 
   // no per-day data: attribute session totals to its end day and first model
   if (!s.tokens || !totalTokens(s.tokens)) return out;
   const when = s.end ?? s.start;
-  if (sinceDay && (!when || dayKey(when) < sinceDay)) return out;
+  if ((sinceDay || untilDay) && !when) return out;
+  if (when && ((sinceDay && dayKey(when) < sinceDay) || (untilDay && dayKey(when) > untilDay))) return out;
   out.set(s.models?.[0] ?? 'unknown', { ...s.tokens });
   return out;
 }
 
-export function sessionCost(s: Session, sinceDay?: string): Cost {
+export function sessionCost(s: Session, sinceDay?: string, untilDay?: string): Cost {
   let estimated: number | undefined;
-  for (const [model, u] of sessionUsage(s, sinceDay)) {
+  for (const [model, u] of sessionUsage(s, sinceDay, untilDay)) {
     const c = estimateCost(model, u);
     if (c !== undefined) estimated = (estimated ?? 0) + c;
   }
   // recorded cost is whole-session; only meaningful without a date window
-  return { recorded: sinceDay ? undefined : s.costUSD, estimated };
+  return { recorded: sinceDay || untilDay ? undefined : s.costUSD, estimated };
 }
 
 /** Best single number: what the agent recorded, else our estimate. */

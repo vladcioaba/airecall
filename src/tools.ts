@@ -100,11 +100,16 @@ export const TOOL_IDS: string[] = Object.keys(TOOLS).filter((t) => TOOLS[t]!.rea
 export const isTool = (t: unknown): t is Tool => typeof t === 'string' && Object.hasOwn(TOOLS, t);
 export const toolInfo = (t: Tool): ToolInfo | undefined => (isTool(t) ? TOOLS[t] : undefined);
 
-/** argv to start `tool` fresh, or with the handoff prompt when it has an interactive-prompt form. */
-export function startArgv(tool: Tool, handoff = false): string[] | undefined {
+/** Prompts we put on a command line are our own fixed sentences: plain words, no quotes or shell characters. */
+const PLAIN_PROMPT = /^[A-Za-z0-9 ._/:@-]{1,600}$/;
+
+/** argv to start `tool` fresh, or with an opening prompt (HANDOFF_PROMPT, summaryPrompt) when it
+ *  has an interactive-prompt form. Refuses a prompt that is not plain words. */
+export function startArgv(tool: Tool, prompt?: string): string[] | undefined {
   const t = toolInfo(tool);
   if (!t?.start) return undefined;
-  return handoff && t.prompt ? t.prompt(HANDOFF_PROMPT) : [...t.start];
+  if (prompt !== undefined && !PLAIN_PROMPT.test(prompt)) return undefined;
+  return prompt && t.prompt ? t.prompt(prompt) : [...t.start];
 }
 
 /** Is `bin` on PATH? Looks at files only; never runs anything. */

@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import type { Contribution, Session } from '../types.ts';
+import type { Contribution, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
 import { HOME, addDaily, dict, eachJsonl, join, num, oneLine, readJson, readText, readdir, redact, safeKey, stat, str, text, toMs, Turns } from '../util.ts';
 
@@ -47,10 +47,12 @@ async function scanRoot(ROOT: string, byPath: Map<string, Contribution>): Promis
       const file = join(chats, name);
       const st = fs.lstatSync(file, { throwIfNoEntry: false });
       if (!st?.isFile()) continue; // no symlinks, no dirs
-      const s = await parseSession(file);
-      if (!s) continue;
-      const c = byPath.get(root) ?? byPath.set(root, { path: root, tools: ['gemini'], sessions: [] }).get(root)!;
-      c.sessions!.push(s);
+      const r = await parseSession(file);
+      if (!r) continue;
+      const c = byPath.get(root) ?? byPath.set(root, { path: root, tools: ['gemini'], sessions: [], prompts: [], promptCount: 0 }).get(root)!;
+      c.sessions!.push(r.s);
+      for (const x of r.prompts) c.prompts!.push(x);
+      c.promptCount! += r.prompts.length;
     }
   }
 }
@@ -64,7 +66,7 @@ function partsText(c: unknown): string {
   return list.map((p: any) => (typeof p === 'string' ? p : typeof p?.text === 'string' && !p.thought ? p.text : '')).join('');
 }
 
-async function parseSession(file: string): Promise<Session | undefined> {
+async function parseSession(file: string): Promise<{ s: Session; prompts: Prompt[] } | undefined> {
   let meta: any = {};
   const msgs = new Map<string, Msg>(); // insertion order = conversation order; re-appended ids replace in place
   const add = (o: any) => {
@@ -130,7 +132,7 @@ async function parseSession(file: string): Promise<Session | undefined> {
       const t = partsText(m.content);
       if (!t.trim() || t.startsWith('/')) continue; // slash commands aren't prompts
       s.userMessages!++;
-      turns.onPrompt(t);
+      turns.onPrompt(t, m.ts);
       if (!s.firstPrompt) s.firstPrompt = oneLine(redact(t), 200);
     } else if (m.type === 'gemini') {
       s.assistantMessages!++;
@@ -158,5 +160,5 @@ async function parseSession(file: string): Promise<Session | undefined> {
   s.models = [...models];
   Object.assign(s, turns.result());
   s.title = text(meta.summary) ?? (s.firstPrompt ? oneLine(s.firstPrompt, 80) : undefined);
-  return s;
+  return { s, prompts: turns.prompts('gemini') };
 }

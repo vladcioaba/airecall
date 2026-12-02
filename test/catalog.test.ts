@@ -19,9 +19,10 @@ test('catalog: every shipped entry loaded, commands are plain words', () => {
   }
   assert.ok(TOOL_IDS.includes('claude') && !TOOL_IDS.includes('crush'), 'discover-only tools are not "read" tools');
   assert.deepEqual(resumeArgv('gemini', 'abc'), ['gemini', '--resume', 'abc']);
-  assert.deepEqual(startArgv('gemini', true), ['gemini', '-i', HANDOFF_PROMPT]);
-  assert.deepEqual(startArgv('kimi', true), ['kimi'], 'no prompt flag: plain start');
+  assert.deepEqual(startArgv('gemini', HANDOFF_PROMPT), ['gemini', '-i', HANDOFF_PROMPT]);
+  assert.deepEqual(startArgv('kimi', HANDOFF_PROMPT), ['kimi'], 'no prompt flag: plain start');
   assert.equal(startArgv('cline'), undefined, 'editor extensions have no terminal start');
+  assert.equal(startArgv('claude', 'say "hi"; rm -rf ~'), undefined, 'prompts must be plain words');
 });
 
 test('windowsLine: only plain words reach cmd.exe/PowerShell', () => {

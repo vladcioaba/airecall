@@ -43,5 +43,6 @@ Rules, checked when AI Recall loads the file (a bad entry is skipped with a warn
 Reading a tool's sessions needs a small adapter in `src/adapters/`. It returns one entry per project
 folder with its sessions; see `src/adapters/qwen.ts` (JSONL) or `src/adapters/goose.ts` (SQLite) for
 compact examples. Treat every file as untrusted: type-check fields, open databases read-only, refuse
-symlinks, and run text through `text()` / `redact()`. Add a test with synthetic data in `test/`, then
+symlinks, and run text through `text()` / `redact()`. Feed user messages to `Turns.onPrompt(text, timestamp)`
+and add `turns.prompts('<tool id>')` to the entry, so the tool's requests show up in `airecall history`. Add a test with synthetic data in `test/`, then
 register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it) in `tools.json`.

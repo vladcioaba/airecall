@@ -190,3 +190,22 @@ export function purge(): boolean {
 }
 
 export const STORE_FILE = FILE;
+
+/** ~/.airecall/summaries: where `airecall summarize` runs the agent and it saves its report.
+ *  Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
+export function summariesDir(): string | undefined {
+  try {
+    if (!safeDir(true)) return undefined;
+    const dir = path.join(DIR, 'summaries');
+    let st = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!st) {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      st = fs.lstatSync(dir);
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) return undefined;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return undefined;
+    return dir;
+  } catch {
+    return undefined;
+  }
+}

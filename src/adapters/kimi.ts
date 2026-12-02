@@ -44,7 +44,7 @@ export async function scanKimi(): Promise<Contribution[]> {
           const ts = toMs(o.timestamp ?? o.ts);
           if (o.message.role === 'user') {
             s.userMessages!++;
-            turns.onPrompt(t);
+            turns.onPrompt(t, ts);
             if (!s.firstPrompt) s.firstPrompt = oneLine(redact(t), 200);
           } else if (o.message.role === 'assistant') {
             s.assistantMessages!++;
@@ -55,8 +55,9 @@ export async function scanKimi(): Promise<Contribution[]> {
     }
     Object.assign(s, turns.result());
     s.title ??= s.firstPrompt ? oneLine(s.firstPrompt, 80) : undefined;
-    const c = byPath.get(cwd) ?? byPath.set(cwd, { path: cwd, tools: ['kimi'], sessions: [] }).get(cwd)!;
+    const c = byPath.get(cwd) ?? byPath.set(cwd, { path: cwd, tools: ['kimi'], sessions: [], prompts: [], promptCount: 0 }).get(cwd)!;
     c.sessions!.push(s);
+    for (const x of turns.prompts('kimi')) (c.prompts!.push(x), c.promptCount!++);
   }
   return [...byPath.values()];
 }

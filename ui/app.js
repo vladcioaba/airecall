@@ -69,6 +69,7 @@ async function load(refresh = false) {
     if (hid === 'stats') showStats(Number(htab) || 0);
     else if (hid === 'discover' && !refresh) showDiscover();
     else if (hid === 'new' && !refresh) showNewProject();
+    else if (hid === 'summary' && !refresh) showSummary();
     else {
       if (hid === 'handoff' && htab && !refresh) { state.tab = 'overview'; select(htab, false).then?.(() => showHandoff(state.detail)); return; }
       if (htab) state.tab = htab;
@@ -754,6 +755,86 @@ function showHandoff(p, sessionId) {
     </div>`);
 }
 
+// ---------- Summarize: an AI tool reads `airecall history` for a date range ----------
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+/** Date presets; Q1..Q4 are the latest such quarter that has started (Q4 in February = last year's). */
+function presets() {
+  const n = new Date(), Y = n.getFullYear(), M = n.getMonth(), cq = Math.floor(M / 3);
+  const qs = [0, 1, 2, 3].map((q) => [`q${q + 1}`, `Q${q + 1} ${q > cq ? Y - 1 : Y}`]);
+  return [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['lastweek', 'Last week'], ['7d', 'Last 7 days'],
+    ['month', 'This month'], ['lastmonth', 'Last month'], ['3m', 'Last 3 months'], ...qs, ['year', 'This year']];
+}
+function presetRange(k) {
+  const n = new Date(), Y = n.getFullYear(), M = n.getMonth(), D = n.getDate(), mon = (n.getDay() + 6) % 7, cq = Math.floor(M / 3);
+  const d = (y, m, dd) => ymd(new Date(y, m, dd));
+  const today = d(Y, M, D);
+  const q = /^q([1-4])$/.exec(k);
+  if (q) {
+    const i = Number(q[1]) - 1, y = i > cq ? Y - 1 : Y, end = d(y, 3 * i + 3, 0);
+    return [d(y, 3 * i, 1), end > today ? today : end];
+  }
+  // 3 months back, clamped to the month's last day (Mar 31 → Dec 31, May 31 → Feb 28), then the day after
+  const back = new Date(Y, M - 3, Math.min(D, new Date(Y, M - 2, 0).getDate()) + 1);
+  return {
+    today: [today, today],
+    yesterday: [d(Y, M, D - 1), d(Y, M, D - 1)],
+    week: [d(Y, M, D - mon), today],
+    lastweek: [d(Y, M, D - mon - 7), d(Y, M, D - mon - 1)],
+    '7d': [d(Y, M, D - 6), today],
+    month: [d(Y, M, 1), today],
+    lastmonth: [d(Y, M - 1, 1), d(Y, M, 0)],
+    '3m': [ymd(back), today],
+    year: [d(Y, 0, 1), today],
+  }[k];
+}
+
+function showSummary() {
+  const tools = (state.tools ?? []).filter((t) => t.canStart)
+    .sort((a, b) => (b.installed === true) - (a.installed === true) || b.canPrompt - a.canPrompt || a.label.localeCompare(b.label));
+  const pick = tools.find((t) => t.canPrompt && t.installed !== false) ?? tools[0];
+  const [from, to] = presetRange('7d');
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Summarize your work</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="small">Pick the days and a tool. AI Recall opens the tool in a new terminal window and asks it to read your history for those days with <code>airecall history</code>, then write a report per project. The history goes to that tool's model, like anything you type into it.</p>
+    <div class="sum-presets">${presets().map(([k, l]) => `<button class="chip" data-act="sum-preset" data-k="${k}" aria-pressed="${k === '7d'}">${l}</button>`).join('')}</div>
+    <div class="sum-dates">
+      <label class="field">From <input id="sum-from" type="date" value="${from}" max="${ymd(new Date())}"></label>
+      <label class="field">To <input id="sum-to" type="date" value="${to}" max="${ymd(new Date())}"></label>
+    </div>
+    <div id="sum-info" class="sum-info muted small">Loading…</div>
+    <label class="field">Tool <select id="sum-tool">${tools.map((t) => `<option value="${esc(t.id)}" ${t === pick ? 'selected' : ''}>${esc(t.label)}${t.installed === false ? ' (not installed)' : t.canPrompt ? '' : ' (paste the prompt)'}</option>`).join('')}</select></label>
+    <div class="modal-actions">
+      <button class="btn" data-act="sum-copy" data-what="markdown" title="The same markdown the tool reads, to paste anywhere">Copy history</button>
+      <button class="btn" data-act="sum-copy" data-what="prompt" title="Paste into an agent that is already running">Copy prompt</button>
+      <button class="btn primary" data-act="sum-go">New window</button>
+    </div>
+    <p class="muted small">Any agent can do this on its own: tell it to run <code>airecall history --from YYYY-MM-DD --to YYYY-MM-DD</code> and <code>airecall search &lt;words&gt; --from … --to …</code>. In a terminal: <code>airecall summarize last-quarter</code> (or <code>q3</code>, <code>3m</code>, <code>this-year</code>…).</p>`);
+  loadSummary();
+}
+
+let sumSeq = 0;
+async function loadSummary() {
+  const from = $('#sum-from')?.value, to = $('#sum-to')?.value;
+  if (!from || !to) return;
+  const seq = ++sumSeq;
+  state.summary = undefined;
+  const r = await api(`/api/history?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`).catch(() => null);
+  if (seq !== sumSeq || !$('#sum-info')) return;
+  if (!r?.ok) {
+    $('#sum-info').textContent = r ? (await r.json().catch(() => ({}))).error ?? 'Bad dates' : 'Could not reach the airecall server';
+    return;
+  }
+  const h = await r.json();
+  state.summary = h;
+  const t = h.totals;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  $('#sum-info').innerHTML = !t.projects
+    ? 'Nothing in this range.'
+    : `<b>${[plural(t.projects, 'project'), plural(t.sessions, 'session'), t.requests ? plural(t.requests, 'request') : '', `active on ${plural(t.days, 'day')}`, t.costUSD > 0 ? '≈ ' + usd(t.costUSD) : ''].filter(Boolean).join(' · ')}</b>
+       <ul class="sum-days">${h.byDay.map((d) => `<li><span class="mono">${esc(new Date(d.day + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))}</span> ${d.projects.map((p) => `${esc(p.name)}${p.requests ? ` <span class="muted">(${p.requests})</span>` : ''}`).join(', ')}</li>`).join('')}</ul>`;
+}
+
 async function launch(body, label) {
   const r = await api('/api/launch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
   if (!r?.ok) {
@@ -765,7 +846,11 @@ async function launch(body, label) {
   if (body.where === 'here') {
     document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
     setTimeout(() => window.close(), 400);
-  } else toast(res.prompted ? `Opening ${label} in a new window…` : `Opening ${label}: ask it to read .airecall/HANDOFF.md`);
+  } else if (res.prompted) toast(`Opening ${label} in a new window…`);
+  else if (body.action === 'summary' && res.prompt) {
+    try { await navigator.clipboard.writeText(res.prompt); toast(`Opening ${label}: paste the prompt (copied)`); }
+    catch { toast(`Opening ${label}: paste this: ${res.prompt}`); }
+  } else toast(`Opening ${label}: ask it to read .airecall/HANDOFF.md`);
 }
 
 async function initPick() {
@@ -812,6 +897,13 @@ initPick().then(load).then(() => {
 // modal actions (outside #detail)
 $('#new-btn').addEventListener('click', showNewProject);
 $('#discover-btn').addEventListener('click', showDiscover);
+$('#summary-btn').addEventListener('click', showSummary);
+$('#modal').addEventListener('change', (e) => {
+  if (e.target.matches('#sum-from, #sum-to')) {
+    document.querySelectorAll('[data-act="sum-preset"]').forEach((c) => c.setAttribute('aria-pressed', 'false'));
+    loadSummary();
+  }
+});
 $('#modal').addEventListener('click', async (e) => {
   if (e.target === $('#modal')) return closeModal();
   const b = e.target.closest('[data-act]');
@@ -835,6 +927,22 @@ $('#modal').addEventListener('click', async (e) => {
       if (!pathVal) return toast('Choose a folder first');
       const tool = $('#np-tool').value;
       return launch({ action: 'new', path: pathVal, tool, where: b.dataset.where }, TOOL_LABEL[tool] ?? tool);
+    }
+    case 'sum-preset': {
+      const [from, to] = presetRange(b.dataset.k);
+      $('#sum-from').value = from;
+      $('#sum-to').value = to;
+      document.querySelectorAll('[data-act="sum-preset"]').forEach((c) => c.setAttribute('aria-pressed', String(c === b)));
+      return loadSummary();
+    }
+    case 'sum-copy': {
+      const h = state.summary;
+      if (!h) return toast('Still loading…');
+      return copy(b.dataset.what === 'prompt' ? h.prompt : h.markdown);
+    }
+    case 'sum-go': {
+      const tool = $('#sum-tool').value;
+      return launch({ action: 'summary', from: $('#sum-from').value, to: $('#sum-to').value, tool, where: 'window' }, TOOL_LABEL[tool] ?? tool);
     }
     case 'ho-go':
       return launch({ action: 'handoff', id: state.detail.id, sessionId: b.dataset.session || undefined, tool: b.dataset.tool, where: b.dataset.where }, TOOL_LABEL[b.dataset.tool] ?? b.dataset.tool);

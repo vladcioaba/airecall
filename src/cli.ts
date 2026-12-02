@@ -19,9 +19,10 @@ import { computeStats } from './stats.ts';
 import { totalTokens } from './pricing.ts';
 import type { Project, Tool } from './types.ts';
 import { handoff, resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
-import { TOOL_IDS, TOOLS, isTool, startArgv, windowsLine } from './tools.ts';
-import { forget, purge, STORE_FILE } from './store.ts';
-import { clean, oneLine, tildify } from './util.ts';
+import { HANDOFF_PROMPT, TOOL_IDS, TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
+import { forget, purge, STORE_FILE, summariesDir } from './store.ts';
+import { PERIODS_HELP, buildHistory, corpusInRange, historyMarkdown, makeRange, summaryPrompt, type Range } from './history.ts';
+import { clean, dayKey, oneLine, tildify } from './util.ts';
 
 // colour only when the stream we're writing to is a terminal (set per command in main)
 let useColor = !!process.stdout.isTTY && !process.env.NO_COLOR;
@@ -82,7 +83,13 @@ ${bold('Usage')}
   airecall list [filter] [--json]   list all projects, newest first
   airecall show <filter|#>          details for one project in the terminal
   airecall stats [filter] [--days N] [--json]   tokens + cost by tool, model, project, day
-  airecall search <words…>          full-text: paths, session titles, memory, plans, all prompts
+  airecall search <words…> [--from D --to D] [--json]   full-text: paths, titles, memory, plans, all prompts
+  airecall history [filter] [--period P | --from D --to D | --days N] [--brief] [--limit N] [--json]
+                                 what you did in a date range, per project: sessions, every
+                                 request, last replies, cost (markdown; made for AI agents too)
+  airecall summarize [P | --from D --to D | --days N] [--tool claude] [--print]
+                                 start an AI tool that reads that history and writes a report,
+                                 e.g. airecall summarize last-quarter · q3 · past 3 months
   airecall pick [filter]            choose a project interactively; prints its path
   airecall ui [--port 4545] [--no-open]   open the local web dashboard
   airecall go [--print|--path]      pick in the browser; server stops on choice; resumes here
@@ -91,6 +98,14 @@ ${bold('Usage')}
   airecall purge                    delete airecall's whole index (${tildify(STORE_FILE)})
   airecall version               print the installed version (also --version, -v)
   airecall help
+
+${bold('Dates')}: YYYY-MM-DD, today or yesterday, local time; ranges include both days. history and
+summarize default to the last 7 days; --to alone means that one day.
+${bold('Periods')} (P): ${PERIODS_HELP}.
+A period still running ends today; q1..q4 alone is the latest one that has started.
+
+${bold('For AI agents')}: tell your agent it can run \`airecall history --from D --to D\` and
+\`airecall search <words> --from D --to D\` to read your past AI coding work (read-only, local).
 
 ${bold('Optional setup')} (once — also leaves your shell in the project after you quit the agent;
 writes a static function, nothing is eval'd at shell startup):
@@ -153,7 +168,21 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
 async function main(argv: string[]): Promise<void> {
   const [cmd = 'go', ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith('--')));
-  const args = rest.filter((a, i) => !a.startsWith('--') && rest[i - 1] !== '--port' && rest[i - 1] !== '--days');
+  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period'];
+  const args = rest.filter((a, i) => !a.startsWith('--') && !VALUED.includes(rest[i - 1]!));
+  const opt = (name: string) => {
+    const i = rest.indexOf(name);
+    return i >= 0 ? (rest[i + 1] ?? '') : undefined;
+  };
+  const range = (period = opt('--period')): Range | string => {
+    const d = opt('--days');
+    return makeRange({ from: opt('--from'), to: opt('--to'), days: d === undefined ? undefined : Number(d), period });
+  };
+  const limit = (dflt: number, max: number) => {
+    const v = opt('--limit');
+    const n = v === undefined ? dflt : Math.floor(Number(v));
+    return Number.isFinite(n) && n >= 1 ? Math.min(n, max) : dflt;
+  };
   const filter = args.join(' ').toLowerCase();
   // interactive pickers draw on stderr; everything else on stdout
   if (cmd === 'pick' || cmd === 'go') useColor = !!process.stderr.isTTY && !process.env.NO_COLOR;
@@ -168,16 +197,19 @@ async function main(argv: string[]): Promise<void> {
     }
     case 'search':
     case 's': {
-      if (!filter) return fail('usage: airecall search <words…>');
+      if (!filter) return fail('usage: airecall search <words…> [--from D --to D]');
+      const dated = ['--from', '--to', '--days', '--period'].some((f) => opt(f) !== undefined);
+      const r = dated ? range() : undefined;
+      if (typeof r === 'string') return fail(r);
       const scan = await scanAll();
-      const results = search(scan.projects, scan.corpus, filter);
+      const results = search(scan.projects, r ? corpusInRange(scan.corpus, r) : scan.corpus, filter, limit(4, 100));
       if (flags.has('--json')) return void process.stdout.write(JSON.stringify(results, null, 2) + '\n');
-      if (!results.length) return fail(`nothing matches "${filter}"`);
+      if (!results.length) return fail(`nothing matches "${filter}"${r ? ` between ${r.from} and ${r.to}` : ''}`);
       const terms = filter.split(/\s+/);
       const hl = (t: string) => terms.reduce((acc, w) => acc.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (m) => yellow(m)), t);
-      for (const r of results.slice(0, 15)) {
+      for (const r of results.slice(0, dated ? 40 : 15)) {
         process.stdout.write(`${bold(r.name)}  ${dim(tildify(r.path))}\n`);
-        for (const h of r.hits) process.stdout.write(`   ${magenta(h.kind.padEnd(8))} ${hl(oneLine(h.snippet, 140))}\n`);
+        for (const h of r.hits) process.stdout.write(`   ${magenta(h.kind.padEnd(8))} ${dim(h.ts ? dayKey(h.ts) : '·'.padEnd(10))} ${hl(oneLine(h.snippet, 140))}\n`);
       }
       process.stdout.write(dim(`\n${results.length} project${results.length === 1 ? "" : "s"} match\n`));
       return;
@@ -195,6 +227,36 @@ async function main(argv: string[]): Promise<void> {
       if (flags.has('--json')) return void process.stdout.write(JSON.stringify(st, null, 2) + '\n');
       printStats(st, q);
       return;
+    }
+    case 'history':
+    case 'log': {
+      const r = range();
+      if (typeof r === 'string') return fail(r);
+      const scan = await scanAll();
+      for (const e of scan.errors) process.stderr.write(yellow(`warn: ${e}\n`));
+      const projects = filter ? matchProjects(scan, filter) : scan.projects;
+      if (filter && !projects.length) return fail(`no project matches "${filter}"`);
+      const h = buildHistory(projects, scan.history, r);
+      if (flags.has('--json')) return void process.stdout.write(JSON.stringify(h, null, 2) + '\n');
+      process.stdout.write(historyMarkdown(h, { limit: limit(60, 100_000), brief: flags.has('--brief') }));
+      return;
+    }
+    case 'summarize':
+    case 'summary': {
+      // `airecall summarize last quarter` / `q3` / `past 3 months`: words after the command are the period
+      const r = range(opt('--period') ?? (args.length ? args.join('-') : undefined));
+      if (typeof r === 'string') return fail(r);
+      const prompt = summaryPrompt(r);
+      if (flags.has('--print')) return void process.stdout.write(prompt + '\n');
+      const want = opt('--tool');
+      const tool = want ?? ['claude', 'codex', 'gemini', 'opencode', 'qwen'].find((t) => TOOLS[t]?.start && TOOLS[t]!.prompt && onPath(TOOLS[t]!.start![0]!));
+      if (!tool || !isTool(tool) || !TOOLS[tool]!.start)
+        return fail(want ? `unknown or non-terminal tool "${want}" (try: ${Object.keys(TOOLS).filter((t) => TOOLS[t]!.start).join(', ')})` : 'no AI CLI with a prompt option found on PATH; use --tool, or --print to copy the prompt');
+      const dir = summariesDir();
+      if (!dir) return fail('cannot use ~/.airecall/summaries (not a private folder of yours)');
+      const argv = startArgv(tool, prompt)!;
+      if (!TOOLS[tool]!.prompt) process.stderr.write(yellow(`${TOOLS[tool]!.label} takes no opening prompt. Paste this:\n`) + prompt + '\n\n');
+      process.exit(await runHere(dir, tool, undefined, false, argv));
     }
     case 'show': {
       const projects = await load('');
@@ -231,7 +293,7 @@ async function main(argv: string[]): Promise<void> {
         process.exit(1);
       }
       const { path: dir, tool, sessionId, kind } = choice;
-      const fresh = kind === 'start' && tool ? startArgv(tool, choice.handoff) : undefined;
+      const fresh = kind === 'start' && tool ? startArgv(tool, choice.handoff ? HANDOFF_PROMPT : undefined) : undefined;
       // Default: run the agent right here, in the project folder (no shell setup needed).
       const interactive = process.stdin.isTTY && process.stdout.isTTY;
       if (interactive && !flags.has('--handoff') && !flags.has('--path') && !flags.has('--print'))
@@ -258,7 +320,7 @@ async function main(argv: string[]): Promise<void> {
       const [tool, id] = rest.filter((a) => !a.startsWith('--'));
       if (!isTool(tool)) return fail('usage: airecall run <tool> [session-id | +new | +handoff]');
       if (id === '+new' || id === '+handoff') {
-        const argv = startArgv(tool, id === '+handoff');
+        const argv = startArgv(tool, id === '+handoff' ? HANDOFF_PROMPT : undefined);
         if (!argv) return fail(`${tool} has no terminal command`);
         process.exit(await runHere(process.cwd(), tool, undefined, false, argv));
       }
@@ -312,6 +374,14 @@ async function load(filter: string): Promise<Project[]> {
   // rank by search score: path/title matches beat memory/prompt mentions
   const byId = new Map(projects.map((p) => [p.id, p]));
   return search(projects, corpus, filter).map((r) => byId.get(r.id)!);
+}
+
+/** history's project filter: path/name contains it, else full-text search. */
+function matchProjects(scan: { projects: Project[]; corpus: Map<string, any> }, q: string): Project[] {
+  const byPath = scan.projects.filter((p) => p.id === q || p.path.toLowerCase().includes(q));
+  if (byPath.length) return byPath;
+  const byId = new Map(scan.projects.map((p) => [p.id, p]));
+  return search(scan.projects, scan.corpus, q).map((r) => byId.get(r.id)!);
 }
 
 function searchText(p: Project): string {

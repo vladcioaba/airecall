@@ -7,7 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
 import { buildHandoff, writeHandoff } from './handoff.ts';
-import { TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
+import { HANDOFF_PROMPT, TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
+import { buildHistory, corpusInRange, historyMarkdown, makeRange, summaryPrompt } from './history.ts';
+import { summariesDir } from './store.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { computeStats } from './stats.ts';
@@ -174,7 +176,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (!isTool(body.tool) || !TOOLS[body.tool]!.start) throw new HttpError(400, 'unknown tool');
         if (body.where !== 'here' && body.where !== 'window') throw new HttpError(400, 'bad where');
         if (body.where === 'here' && (!opts.pick || done)) throw new HttpError(400, '"here" needs the picker');
-        let dir: string, project: Project | undefined, handoff = false;
+        let dir: string, project: Project | undefined, handoff = false, prompt: string | undefined;
         if (body.action === 'new') {
           const raw = typeof body.path === 'string' ? body.path.trim() : '';
           dir = raw ? path.resolve(raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(os.homedir(), raw.slice(1)) : raw) : '';
@@ -192,15 +194,27 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
             throw new HttpError(400, `could not write the handoff file: ${(e as Error).message}`);
           }
           handoff = true;
+          prompt = HANDOFF_PROMPT;
+        } else if (body.action === 'summary') {
+          // an agent in ~/.airecall/summaries reads `airecall history` for the range and writes a report
+          if (body.where !== 'window') throw new HttpError(400, 'summaries open in a new window');
+          const r = makeRange({ from: str(body.from), to: str(body.to) });
+          if (typeof r === 'string') throw new HttpError(400, r);
+          const d = summariesDir();
+          if (!d) throw new HttpError(400, 'cannot use ~/.airecall/summaries');
+          dir = d;
+          prompt = summaryPrompt(r);
         } else throw new HttpError(400, 'bad action');
         if (isBundle(dir)) throw new HttpError(400, 'refusing to open an application bundle');
-        const argv = startArgv(body.tool, handoff)!;
+        const argv = startArgv(body.tool, prompt);
+        if (!argv) throw new HttpError(400, 'cannot build that command');
+        const prompted = !prompt || !!TOOLS[body.tool]!.prompt;
         if (body.where === 'window') {
           openTerminal(dir, argv);
-          return json(res, { ok: true, prompted: !handoff || !!TOOLS[body.tool]!.prompt });
+          return json(res, { ok: true, prompted, prompt });
         }
         done = true;
-        json(res, { ok: true, prompted: !handoff || !!TOOLS[body.tool]!.prompt });
+        json(res, { ok: true, prompted, prompt });
         resolveChoice({ path: dir, project, kind: 'start', tool: body.tool, handoff });
         return;
       }
@@ -224,7 +238,18 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       case 'GET /api/search': {
         const scan = await getScan();
         const q = (url.searchParams.get('q') ?? '').slice(0, 200);
-        return json(res, { q, results: search(scan.projects, scan.corpus, q).slice(0, 100) });
+        const from = url.searchParams.get('from') ?? undefined, to = url.searchParams.get('to') ?? undefined;
+        const r = from || to ? makeRange({ from, to }) : undefined;
+        if (typeof r === 'string') throw new HttpError(400, r);
+        return json(res, { q, results: search(scan.projects, r ? corpusInRange(scan.corpus, r) : scan.corpus, q).slice(0, 100) });
+      }
+      case 'GET /api/history': {
+        // date-range history: totals for the dialog, markdown to copy, the prompt an agent gets
+        const scan = await getScan();
+        const r = makeRange({ from: url.searchParams.get('from') ?? undefined, to: url.searchParams.get('to') ?? undefined });
+        if (typeof r === 'string') throw new HttpError(400, r);
+        const h = buildHistory(scan.projects, scan.history, r);
+        return json(res, { from: h.from, to: h.to, totals: h.totals, byDay: h.byDay, markdown: historyMarkdown(h), prompt: summaryPrompt(r) });
       }
       case 'GET /api/file': {
         const scan = await getScan();
@@ -308,6 +333,8 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
 const BUNDLE_EXT = new Set(['.app', '.prefpane', '.saver', '.workflow', '.bundle', '.pkg', '.mpkg', '.xpc', '.appex', '.kext', '.plugin', '.action', '.qlgenerator', '.mdimporter']);
 
 /** macOS opens bundle directories by LAUNCHING them; refuse anything that looks like one. */
+const str = (v: unknown) => (typeof v === 'string' ? v.slice(0, 40) : undefined);
+
 function isBundle(p: string): boolean {
   if (BUNDLE_EXT.has(path.extname(p).toLowerCase())) return true;
   try {

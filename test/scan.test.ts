@@ -122,8 +122,10 @@ test('copilot + codex sessions, plans, prompts newest first', async () => {
   const cx = p.sessions.find((s) => s.tool === 'codex')!;
   assert.equal(cx.id, 'cx1');
   assert.equal(cx.firstPrompt, 'refactor the router');
-  assert.equal(p.prompts[0].text, 'add rate limiting to the api');
-  assert.equal(p.promptCount, 2);
+  // one request history across tools, newest first: Codex (Nov 2) before Claude's history.jsonl (Nov 1)
+  assert.deepEqual([p.prompts[0].tool, p.prompts[0].text], ['codex', 'refactor the router']);
+  assert.ok(p.prompts.some((x) => x.tool === 'claude' && x.text === 'add rate limiting to the api'));
+  assert.equal(p.promptCount, p.prompts.length);
 });
 
 test('search ranks and finds memory body + prompts', async () => {

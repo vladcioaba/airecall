@@ -263,14 +263,20 @@ export function replyTail(raw: string, maxLines = 8, maxChars = 900): string {
   return (trimmed ? '… ' : '') + out.trim();
 }
 
-/** Tracks the last prompt and last text reply of one session, in transcript order. */
+/** Tracks the last prompt and last text reply of one session, in transcript order, plus every
+ *  dated prompt (the project's request history for tools without a separate history file). */
 export class Turns {
   private prompt?: string;
   private reply?: string;
   private replyAt?: number;
-  onPrompt(txt: unknown): void {
+  private asked: { text: string; ts: number }[] = [];
+  onPrompt(txt: unknown, ts?: number): void {
     if (typeof txt !== 'string' || !txt.trim() || txt.startsWith('<') || txt.startsWith('[Request interrupted')) return;
     this.prompt = oneLine(redact(txt), 300);
+    if (ts && this.asked.length < 20_000) this.asked.push({ text: redact(clean(txt)).slice(0, 4000), ts });
+  }
+  prompts(tool: string): { tool: string; text: string; ts: number }[] {
+    return this.asked.map((p) => ({ tool, ...p }));
   }
   onReply(txt: unknown, ts?: number): void {
     if (typeof txt !== 'string' || !txt.trim()) return;
