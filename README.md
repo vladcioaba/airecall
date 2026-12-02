@@ -81,7 +81,7 @@ Node ≥ 22.13. No runtime dependencies.
 ## Install
 
 ```bash
-npm install -g airecall
+npm install -g @walshard/airecall
 ```
 
 Upgrading from the old package name? Run `npm uninstall -g walshard-ai-recall` first: both install the
@@ -93,7 +93,7 @@ Optional: `airecall init zsh >> ~/.zshrc` (or `~/.bashrc`) installs a small stat
 Windows (PowerShell):
 
 ```powershell
-npm install -g airecall
+npm install -g @walshard/airecall
 # optional, same as above (the first line creates the profile folder if it is missing):
 New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
 airecall init powershell | Add-Content $PROFILE

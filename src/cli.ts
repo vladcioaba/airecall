@@ -167,7 +167,7 @@ function helpText(): string {
     `${bold('More')}
   Docs:    https://github.com/vladcioaba/airecall#readme
   Issues:  https://github.com/vladcioaba/airecall/issues
-  Update:  npm install -g airecall@latest
+  Update:  npm install -g @walshard/airecall@latest
 `,
   ].join('\n');
 }
