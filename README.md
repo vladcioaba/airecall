@@ -19,7 +19,9 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
   time, tokens, cost and failures. **Timesheet**: active hours per project per day. **Export**:
   eval JSONL or OpenTelemetry GenAI traces for Sentry, Grafana or Langfuse. Commits made by an
   agent show on its session.
-- **Discover CLIs** lists the tools AI Recall knows, with their pages and official install commands.
+- **More** (⋯, or `?`): **Discover CLIs** lists the tools AI Recall knows, with their pages and official
+  install commands; then About (GitHub link), command line tips, keyboard shortcuts and the snippet
+  for AI agents.
   The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
 Read-only towards agent folders. Nothing leaves your machine.
@@ -89,8 +91,13 @@ Windows (PowerShell):
 
 ```powershell
 npm install -g walshard-ai-recall
-airecall init powershell >> $PROFILE   # optional, same as above; then open a new PowerShell window
+# optional, same as above (the first line creates the profile folder if it is missing):
+New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
+airecall init powershell | Add-Content $PROFILE
 ```
+
+Then open a new PowerShell window. If it says running scripts is disabled, your execution policy
+blocks profiles: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` allows local ones.
 
 From source (development):
 

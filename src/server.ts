@@ -16,7 +16,7 @@ import { writeInto } from './handoff.ts';
 import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
-import { computeStats } from './stats.ts';
+import { bestCost, computeStats, sessionCost } from './stats.ts';
 import type { Project, Tool } from './types.ts';
 import { dict, tildify } from './util.ts';
 import { version } from './version.ts';
@@ -65,6 +65,8 @@ function detail(p: Project) {
     // events/turnMs feed `airecall health`; the page only needs the counts
     sessions: p.sessions.map(({ events, turnMs, ...s }) => ({
       ...s,
+      // recorded by the agent when it logged a current total, else API-price estimate
+      cost: bestCost(sessionCost(s)) || undefined,
       failures: events?.filter((e) => e.kind === 'tool' || e.kind === 'api').length || undefined,
       traceable: canTrace(s) || undefined,
       resume: p.exists && !s.archived && s.tool !== 'vscode-copilot' ? resumeCommand(p.path, s.tool, s.id) : undefined,

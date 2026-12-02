@@ -68,6 +68,7 @@ async function load(refresh = false) {
     const [hid, htab, hsess] = decodeURIComponent(location.hash.slice(1)).split('/');
     if (hid === 'stats') showStats(Number(htab) || 0);
     else if (hid === 'health') showHealth(htab === undefined ? 30 : Number(htab) || 0);
+    else if (hid === 'more') showMore();
     else if (hid === 'discover' && !refresh) showDiscover();
     else if (hid === 'new' && !refresh) showNewProject();
     else if (hid === 'summary' && !refresh) showSummary();
@@ -93,8 +94,7 @@ async function load(refresh = false) {
 async function select(id, push = true) {
   state.selected = id;
   state.view = 'project';
-  $('#stats-btn').setAttribute('aria-pressed', 'false');
-  $('#health-btn').setAttribute('aria-pressed', 'false');
+  pressNav();
   if (push) setHash();
   document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', String(el.dataset.id === id)));
   $(`.item[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -374,7 +374,7 @@ function sessionsPane(p) {
                 <td class="num">${s.userMessages ?? '—'}</td>
                 <td class="num">${s.toolCalls ?? '—'}</td>
                 <td class="num">${tok ? compact(tok) : '—'}</td>
-                <td class="num">${s.costUSD ? '$' + s.costUSD.toFixed(2) : '—'}</td>
+                <td class="num" title="${s.costUSD ? 'recorded by the agent' : 'estimated at API list prices'}">${s.cost ? (s.costUSD ? '' : '≈ ') + '$' + s.cost.toFixed(2) : '—'}</td>
                 <td>${resumeCmd(p, s) && !s.archived
                   ? state.pick
                     ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume here</button>`
@@ -434,6 +434,63 @@ function renderTrace(show) {
   </div>`;
 }
 
+// ---------- sidebar header buttons: one view at a time ----------
+function pressNav(id) {
+  for (const b of ['stats-btn', 'health-btn', 'more-btn']) $('#' + b).setAttribute('aria-pressed', String(b === id));
+}
+
+// ---------- more: discover CLIs, about, command line tips, shortcuts ----------
+const REPO = 'https://github.com/vladcioaba/walshard-ai-recall';
+const AGENT_SNIPPET = 'To read my past AI coding work, run: airecall history --period last-week, airecall search <words> --period 3m, airecall health. Read-only and local.';
+const MORE_KEYS = [['/', 'search projects'], ['↑ ↓', 'move between projects'], ['r', 'rescan'], ['s', 'usage & cost'], ['h', 'agent health'], ['?', 'this page'], ['Esc', 'leave search · close a dialog']];
+const MORE_CMDS = [
+  ['airecall help', 'every command, ranges and examples'],
+  ['airecall summarize last-month', 'an AI tool writes up a period of your work'],
+  ['airecall history --period last-week', 'what you worked on, as Markdown'],
+  ['airecall health', 'failing tools, MCP servers, loops, alerts'],
+  ['airecall check', 'exit code 1 when an alert fires (for cron or CI)'],
+  ['airecall export --format otel > traces.json', 'sessions as OpenTelemetry traces'],
+];
+function showMore() {
+  state.view = 'more';
+  state.selected = null;
+  document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
+  pressNav('more-btn');
+  document.querySelector('.app').classList.add('has-detail');
+  history.replaceState(null, '', '#more');
+  const tools = state.tools ?? [];
+  const installed = tools.filter((t) => t.installed === true).length;
+  $('#detail').innerHTML = `
+  <div class="wrap">
+    <button class="btn back" data-act="back">← Projects</button>
+    <div class="title-row"><div><h2>More</h2><div class="path">${esc($('#ver').textContent || 'AI Recall')} · local and read-only</div></div></div>
+
+    <h3 class="section-title">AI coding tools</h3>
+    <div class="card more-row">
+      <div><b>Discover CLIs</b><div class="s-sub">${tools.length} tools AI Recall knows${installed ? ` · ${installed} installed here` : ''}: which ones it reads, their websites and official install commands to copy.</div></div>
+      <button class="btn" data-act="discover">Discover CLIs…</button>
+    </div>
+
+    <h3 class="section-title">About</h3>
+    <div class="card more-row">
+      <div class="s-sub">Walshard AI Recall reads the session files AI coding tools keep on this computer. It never changes them, and nothing leaves your machine.</div>
+      <a class="btn small" href="${REPO}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    </div>
+
+    <h3 class="section-title">Command line tips</h3>
+    <div class="card table-wrap"><table><tbody>${MORE_CMDS.map(([c, d]) => `<tr><td class="mono">${esc(c)}</td><td class="muted">${esc(d)}</td></tr>`).join('')}</tbody></table></div>
+
+    <h3 class="section-title">Keyboard shortcuts</h3>
+    <div class="card more-keys">${MORE_KEYS.map(([k, d]) => `<div><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join('')}</div>
+
+    <h3 class="section-title">For AI agents</h3>
+    <div class="card more-row">
+      <div><div class="s-sub">Put this in CLAUDE.md or AGENTS.md so an agent can look up your past work:</div><code class="more-snippet">${esc(AGENT_SNIPPET)}</code></div>
+      <button class="btn small" data-act="copy" data-text="${esc(AGENT_SNIPPET)}">Copy</button>
+    </div>
+  </div>`;
+}
+
 // ---------- agent health (Sentry-style, local) ----------
 const pct = (x) => (x * 100 >= 10 ? (x * 100).toFixed(0) : (x * 100).toFixed(1)) + '%';
 async function showHealth(days = state.healthDays ?? 30) {
@@ -441,8 +498,7 @@ async function showHealth(days = state.healthDays ?? 30) {
   state.healthDays = days;
   state.selected = null;
   document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
-  $('#health-btn').setAttribute('aria-pressed', 'true');
-  $('#stats-btn').setAttribute('aria-pressed', 'false');
+  pressNav('health-btn');
   document.querySelector('.app').classList.add('has-detail');
   history.replaceState(null, '', '#health/' + days);
   const h = await (await api('/api/health' + (days ? '?days=' + days : ''))).json();
@@ -534,14 +590,15 @@ function resumeCmd(p, s) {
 const TOOL_NAMES = { claude: 'Claude Code', 'copilot-cli': 'Copilot CLI', 'vscode-copilot': 'VS Code Copilot', codex: 'Codex' };
 const tok = (u) => u.input + u.output + u.cacheRead + u.cacheWrite;
 const usd = (n) => (n >= 100 ? '$' + n.toFixed(0) : n >= 1 ? '$' + n.toFixed(2) : n > 0 ? '$' + n.toFixed(3) : '$0');
+/** Cost cell: "n/a" when the only usage ran on models with no known price (not a real $0). */
+const costCell = (b) => (b.cost > 0 || !b.unpricedTokens ? usd(b.cost) : '<span class="muted" title="No price known for these models">n/a</span>');
 
 async function showStats(days = state.statsDays) {
   state.view = 'stats';
   state.statsDays = days;
-  $('#health-btn').setAttribute('aria-pressed', 'false');
   state.selected = null;
   document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
-  $('#stats-btn').setAttribute('aria-pressed', 'true');
+  pressNav('stats-btn');
   document.querySelector('.app').classList.add('has-detail');
   history.replaceState(null, '', '#stats' + (days ? '/' + days : ''));
   const st = await (await api('/api/stats' + (days ? '?days=' + days : ''))).json();
@@ -583,7 +640,7 @@ async function showStats(days = state.statsDays) {
         <h3 class="section-title">By tool</h3>
         <div class="card table-wrap"><table>
           <thead><tr><th>Tool</th><th class="num">Tokens</th><th class="num">Cost</th><th class="num">Sessions</th></tr></thead>
-          <tbody>${tools.map(([k, b]) => `<tr><td><span class="badge ${k}">${TOOL_NAMES[k] ?? esc(k)}</span></td><td class="num">${compact(tok(b.tokens))}</td><td class="num">${usd(b.cost)}</td><td class="num">${b.sessions}</td></tr>`).join('')}</tbody>
+          <tbody>${tools.map(([k, b]) => `<tr><td><span class="badge ${k}">${TOOL_NAMES[k] ?? esc(k)}</span></td><td class="num">${compact(tok(b.tokens))}</td><td class="num">${costCell(b)}</td><td class="num">${b.sessions}</td></tr>`).join('')}</tbody>
         </table></div>
       </div>
       <div>
@@ -598,7 +655,7 @@ async function showStats(days = state.statsDays) {
     <h3 class="section-title">By project</h3>
     <div class="card table-wrap"><table>
       <thead><tr><th>Project</th><th></th><th class="num">Cost</th><th class="num">Tokens</th><th class="num">Sessions</th><th>Last active</th></tr></thead>
-      <tbody>${st.byProject.map((p) => `<tr class="clickable" data-id="${esc(p.id)}" style="cursor:pointer"><td><div class="s-title">${esc(p.name)}</div><div class="s-sub mono">${esc(p.path)}</div></td><td class="hbar-wrap"><div class="hbar" style="width:${(p.cost / maxProj) * 100}%"></div></td><td class="num">${usd(p.cost)}</td><td class="num">${compact(p.tokens)}</td><td class="num">${p.sessions}</td><td>${rel(p.lastActive)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No usage in this window.</td></tr>'}</tbody>
+      <tbody>${st.byProject.map((p) => `<tr class="clickable" data-id="${esc(p.id)}" style="cursor:pointer"><td><div class="s-title">${esc(p.name)}</div><div class="s-sub mono">${esc(p.path)}</div></td><td class="hbar-wrap"><div class="hbar" style="width:${(p.cost / maxProj) * 100}%"></div></td><td class="num">${costCell(p)}</td><td class="num">${compact(p.tokens)}</td><td class="num">${p.sessions}</td><td>${rel(p.lastActive)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No usage in this window.</td></tr>'}</tbody>
     </table></div>
 
     ${ca && !days ? `
@@ -761,6 +818,9 @@ $('#detail').addEventListener('click', async (e) => {
     case 'copy':
       copy(b.dataset.text);
       break;
+    case 'discover':
+      showDiscover();
+      break;
     case 'open': {
       const r = await api('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, app: b.dataset.app, sessionId: b.dataset.session || undefined }) });
       toast(!r.ok ? 'Could not open' : b.dataset.app === 'terminal' ? (b.dataset.session ? 'Opening a new terminal and resuming…' : 'Opening a new terminal…') : `Opening ${b.dataset.app}…`);
@@ -796,6 +856,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load(true);
   else if (e.key === 's' && !e.metaKey && !e.ctrlKey) showStats();
   else if (e.key === 'h' && !e.metaKey && !e.ctrlKey) showHealth();
+  else if (e.key === '?') showMore();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const ids = visible().map((p) => p.id);
@@ -1034,7 +1095,7 @@ initPick().then(load).then(() => {
 
 // modal actions (outside #detail)
 $('#new-btn').addEventListener('click', showNewProject);
-$('#discover-btn').addEventListener('click', showDiscover);
+$('#more-btn').addEventListener('click', showMore);
 $('#summary-btn').addEventListener('click', showSummary);
 $('#modal').addEventListener('change', (e) => {
   if (e.target.matches('#sum-from, #sum-to')) {

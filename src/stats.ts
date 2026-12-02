@@ -42,14 +42,16 @@ export function sessionCost(s: Session, sinceDay?: string, untilDay?: string): C
 }
 
 /** Best single number: what the agent recorded, else our estimate. */
-export const bestCost = (c: Cost) => c.recorded ?? c.estimated ?? 0;
+export const bestCost = (c: Cost) => (c.recorded && c.recorded > 0 ? c.recorded : c.estimated ?? 0);
 
 interface Bucket {
   tokens: Usage;
   cost: number;
   sessions: number;
+  /** tokens on models with no known price (their cost isn't in `cost`) */
+  unpricedTokens: number;
 }
-const bucket = (): Bucket => ({ tokens: emptyUsage(), cost: 0, sessions: 0 });
+const bucket = (): Bucket => ({ tokens: emptyUsage(), cost: 0, sessions: 0, unpricedTokens: 0 });
 
 export interface Stats {
   window: { days?: number; sinceDay?: string };
@@ -57,7 +59,7 @@ export interface Stats {
   totals: Bucket & { recordedCost: number; estimatedOnlyCost: number; premiumRequests: number; unpricedTokens: number };
   byTool: Record<string, Bucket>;
   byModel: Record<string, Bucket & { priced: boolean }>;
-  byProject: { id: string; name: string; path: string; lastActive: number; tokens: number; cost: number; sessions: number }[];
+  byProject: { id: string; name: string; path: string; lastActive: number; tokens: number; cost: number; sessions: number; unpricedTokens: number }[];
   daily: { day: string; tokens: number; cost: number }[];
   claudeAllTime?: ClaudeAllTime;
 }
@@ -85,7 +87,7 @@ export function computeStats(projects: Project[], opts: { days?: number } = {}):
   const dailyMap = new Map<string, { tokens: number; cost: number }>();
 
   for (const p of projects) {
-    const pb = { tokens: 0, cost: 0, sessions: 0 };
+    const pb = { tokens: 0, cost: 0, sessions: 0, unpricedTokens: 0 };
     for (const s of p.sessions) {
       const usage = sessionUsage(s, sinceDay);
       if (!usage.size && !(s.premiumRequests && !sinceDay)) continue;
@@ -96,7 +98,7 @@ export function computeStats(projects: Project[], opts: { days?: number } = {}):
       tb.cost += c;
       totals.sessions++;
       totals.cost += c;
-      if (cost.recorded !== undefined) totals.recordedCost += cost.recorded;
+      if (cost.recorded && cost.recorded > 0) totals.recordedCost += cost.recorded;
       else totals.estimatedOnlyCost += cost.estimated ?? 0;
       if (!sinceDay) totals.premiumRequests += s.premiumRequests ?? 0;
       pb.sessions++;
@@ -109,7 +111,11 @@ export function computeStats(projects: Project[], opts: { days?: number } = {}):
         mb.cost += estimateCost(model, u) ?? 0;
         addUsage(tb.tokens, u);
         addUsage(totals.tokens, u);
-        if (!mb.priced) totals.unpricedTokens += totalTokens(u);
+        if (!mb.priced) {
+          totals.unpricedTokens += totalTokens(u);
+          tb.unpricedTokens += totalTokens(u);
+          pb.unpricedTokens += totalTokens(u);
+        }
         pb.tokens += totalTokens(u);
       }
       // daily series (estimated cost per day; recorded cost has no per-day split)

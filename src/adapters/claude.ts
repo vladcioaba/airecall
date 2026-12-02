@@ -26,6 +26,9 @@ export async function scanClaude(): Promise<Contribution[]> {
       const subDir = join(full, f.replace(/\.jsonl$/, ''), 'subagents');
       for (const sf of readdir(subDir)) if (sf.endsWith('.jsonl')) await parseTranscript(join(subDir, sf), s);
       Object.assign(s.session, s.tracker.result(), { activeDaily: s.activity.result() });
+      // cost-state is a snapshot Claude Code writes now and then; once the session (or a subagent)
+      // used the API after it, it undercounts, and the token estimate is the better number
+      if (s.costStale || !(num(s.session.costUSD) > 0)) delete s.session.costUSD;
       encodedToPath.set(dir, s.cwd);
       out.push({ path: s.cwd, tools: ['claude'], sessions: [s.session] });
     }
@@ -157,6 +160,10 @@ interface Parsed {
   /** shared with subagent transcripts: their tool calls and failures count for the session */
   tracker: ToolTracker;
   activity: Activity;
+  /** time of the last record before the latest cost-state snapshot (that record has no timestamp) */
+  costAt?: number;
+  /** API usage was recorded after the snapshot */
+  costStale?: boolean;
 }
 
 /** "API Error: 529 {…overloaded_error…}" → "API 529 overloaded_error" (groups as one issue). */
@@ -191,10 +198,13 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   const tracker = parent?.tracker ?? new ToolTracker();
   const activity = parent?.activity ?? new Activity();
   const turns = parent ? undefined : new Turns();
+  const p: Pick<Parsed, 'costAt' | 'costStale'> = parent ?? {};
+  let lastTs: number | undefined;
 
   await eachJsonl(file, (o) => {
     const ts = toMs(o.timestamp);
     if (ts) {
+      lastTs = ts;
       s.start = Math.min(s.start ?? ts, ts);
       s.end = Math.max(s.end ?? ts, ts);
     }
@@ -215,7 +225,12 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         s.title = text(o.aiTitle) ?? s.title;
         break;
       case 'cost-state':
-        if (typeof o.totalCostUSD === 'number') s.costUSD = num(o.totalCostUSD);
+        if (parent) break;
+        if (typeof o.totalCostUSD === 'number') {
+          s.costUSD = num(o.totalCostUSD);
+          p.costAt = lastTs;
+          p.costStale = false;
+        }
         if (typeof o.totalLinesAdded === 'number') s.linesAdded = num(o.totalLinesAdded);
         if (typeof o.totalLinesRemoved === 'number') s.linesRemoved = num(o.totalLinesRemoved);
         break;
@@ -277,6 +292,8 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
           s.tokens!.cacheRead += usage.cacheRead;
           s.tokens!.cacheWrite += usage.cacheWrite;
           s.tokens!.cacheWrite1h = num(s.tokens!.cacheWrite1h) + usage.cacheWrite1h;
+          // main transcript: any usage after the snapshot (file order); subagents: by time
+          if (s.costUSD !== undefined && (!parent || (ts && (p.costAt === undefined || ts > p.costAt)))) p.costStale = true;
           if (!model?.startsWith('<')) addDaily(s.usageDaily!, ts, model ?? 'unknown', usage);
         }
         break;
@@ -288,5 +305,5 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   if (turns) Object.assign(s, turns.result());
   if (parent) return parent;
   if (!cwd) return undefined;
-  return { cwd, session: s, models, seenMsg, tracker, activity };
+  return { cwd, session: s, models, seenMsg, tracker, activity, ...p };
 }
