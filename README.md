@@ -1,4 +1,4 @@
-# Walshard AI Recall
+# <img src="https://raw.githubusercontent.com/vladcioaba/walshard-ai-recall/main/docs/icon.svg" width="40" height="40" align="top" alt=""> AI Recall
 
 `airecall` finds every folder you used an AI coding tool in, even when you forgot the path, and shows
 its sessions, memory, last replies, tokens and cost. One project can hold sessions from many tools: Claude
@@ -81,8 +81,11 @@ Node ≥ 22.13. No runtime dependencies.
 ## Install
 
 ```bash
-npm install -g walshard-ai-recall
+npm install -g airecall
 ```
+
+Upgrading from the old package name? Run `npm uninstall -g walshard-ai-recall` first: both install the
+`airecall` command.
 
 Optional: `airecall init zsh >> ~/.zshrc` (or `~/.bashrc`) installs a small static shell function
 (nothing eval'd at startup) so your shell also stays in the project folder after you quit the agent.
@@ -90,7 +93,7 @@ Optional: `airecall init zsh >> ~/.zshrc` (or `~/.bashrc`) installs a small stat
 Windows (PowerShell):
 
 ```powershell
-npm install -g walshard-ai-recall
+npm install -g airecall
 # optional, same as above (the first line creates the profile folder if it is missing):
 New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
 airecall init powershell | Add-Content $PROFILE

@@ -473,7 +473,7 @@ function showMore() {
 
     <h3 class="section-title">About</h3>
     <div class="card more-row">
-      <div class="s-sub">Walshard AI Recall reads the session files AI coding tools keep on this computer. It never changes them, and nothing leaves your machine.</div>
+      <div class="s-sub">AI Recall reads the session files AI coding tools keep on this computer. It never changes them, and nothing leaves your machine.</div>
       <a class="btn small" href="${REPO}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </div>
 
@@ -1056,7 +1056,7 @@ async function initPick() {
     state.platform = cfg.platform;
     if (typeof cfg.version === 'string') {
       $('#ver').textContent = 'v' + cfg.version;
-      document.title = `Walshard AI Recall v${cfg.version}`;
+      document.title = `AI Recall v${cfg.version}`;
     }
     if (Array.isArray(cfg.tools)) applyCatalog(cfg.tools);
   } catch {}

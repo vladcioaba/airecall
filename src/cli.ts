@@ -101,7 +101,7 @@ function helpText(): string {
   };
   const sec = (title: string, rows: [string, string][]) => `${bold(title)}\n${rows.map(([c, d]) => row(c, d)).join('\n')}\n`;
   return [
-    `${bold('Walshard AI Recall')} ${dim('v' + version())} — find, resume, summarize and monitor AI coding sessions.`,
+    `${bold('AI Recall')} ${dim('v' + version())} — find, resume, summarize and monitor AI coding sessions.`,
     dim(`Local only. Reads: ${wrap(TOOL_IDS.map((t) => TOOLS[t]!.label), 2, 18)}`),
     '',
     sec('Find & resume', [
@@ -475,7 +475,7 @@ async function main(argv: string[]): Promise<void> {
     case '--version':
     case '-v':
     case '-V':
-      process.stdout.write(`walshard-ai-recall ${version()}\n`);
+      process.stdout.write(`airecall ${version()}\n`);
       return;
     case 'help':
     case '--help':

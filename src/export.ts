@@ -139,8 +139,8 @@ export async function exportOtel(projects: Project[], r?: Range, content = false
   return {
     resourceSpans: [
       {
-        resource: { attributes: attrs({ 'service.name': 'ai-coding-sessions', 'telemetry.sdk.name': 'walshard-ai-recall' }) },
-        scopeSpans: [{ scope: { name: 'walshard-ai-recall', version: version() }, spans }],
+        resource: { attributes: attrs({ 'service.name': 'ai-coding-sessions', 'telemetry.sdk.name': 'airecall' }) },
+        scopeSpans: [{ scope: { name: 'airecall', version: version() }, spans }],
       },
     ],
   };
