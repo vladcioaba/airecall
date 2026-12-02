@@ -13,13 +13,13 @@
     "session-manager",
     "token-usage"
   ],
-  "homepage": "https://github.com/vladcioaba/walshard-ai-recall#readme",
+  "homepage": "https://github.com/vladcioaba/airecall#readme",
   "bugs": {
-    "url": "https://github.com/vladcioaba/walshard-ai-recall/issues"
+    "url": "https://github.com/vladcioaba/airecall/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vladcioaba/walshard-ai-recall.git"
+    "url": "git+https://github.com/vladcioaba/airecall.git"
   },
   "license": "MIT",
   "author": "Walshard",

@@ -164,6 +164,11 @@ function helpText(): string {
   New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
   airecall init powershell | Add-Content $PROFILE
 `,
+    `${bold('More')}
+  Docs:    https://github.com/vladcioaba/airecall#readme
+  Issues:  https://github.com/vladcioaba/airecall/issues
+  Update:  npm install -g airecall@latest
+`,
   ].join('\n');
 }
 

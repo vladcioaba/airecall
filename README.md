@@ -1,4 +1,4 @@
-# <img src="https://raw.githubusercontent.com/vladcioaba/walshard-ai-recall/main/docs/icon.svg" width="40" height="40" align="top" alt=""> AI Recall
+# <img src="https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/icon.svg" width="40" height="40" align="top" alt=""> AI Recall
 
 `airecall` finds every folder you used an AI coding tool in, even when you forgot the path, and shows
 its sessions, memory, last replies, tokens and cost. One project can hold sessions from many tools: Claude
@@ -26,11 +26,11 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
 
 Read-only towards agent folders. Nothing leaves your machine.
 
-![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/walshard-ai-recall/main/docs/screenshot-project.png)
+![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-project.png)
 
 <details><summary>Usage &amp; cost view</summary>
 
-![Usage and cost across tools, models and projects](https://raw.githubusercontent.com/vladcioaba/walshard-ai-recall/main/docs/screenshot-stats.png)
+![Usage and cost across tools, models and projects](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-stats.png)
 
 </details>
 
@@ -105,7 +105,7 @@ blocks profiles: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` allows lo
 From source (development):
 
 ```bash
-git clone https://github.com/vladcioaba/walshard-ai-recall && cd walshard-ai-recall
+git clone https://github.com/vladcioaba/airecall && cd airecall
 npm install && npm run build && npm link
 node src/cli.ts list            # Node ≥ 23.6 runs the TypeScript sources directly
 ```

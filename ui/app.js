@@ -440,7 +440,7 @@ function pressNav(id) {
 }
 
 // ---------- more: discover CLIs, about, command line tips, shortcuts ----------
-const REPO = 'https://github.com/vladcioaba/walshard-ai-recall';
+const REPO = 'https://github.com/vladcioaba/airecall';
 const AGENT_SNIPPET = 'To read my past AI coding work, run: airecall history --period last-week, airecall search <words> --period 3m, airecall health. Read-only and local.';
 const MORE_KEYS = [['/', 'search projects'], ['↑ ↓', 'move between projects'], ['r', 'rescan'], ['s', 'usage & cost'], ['h', 'agent health'], ['?', 'this page'], ['Esc', 'leave search · close a dialog']];
 const MORE_CMDS = [
