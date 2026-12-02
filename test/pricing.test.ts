@@ -37,9 +37,20 @@ fs.writeFileSync(
     .join('\n') + '\n',
 );
 
+// Claude's cost-state record is a snapshot: kept only when nothing used the API after it
+const out = (id: string, ts: string) => ({ type: 'assistant', cwd: proj, timestamp: ts, message: { id, model: 'claude-opus-5-5', content: [], usage: { input_tokens: 0, output_tokens: M } } });
+const sid = (n: number) => `11111111-0000-4000-8000-00000000000${n}`;
+const put = (n: number, rows: object[]) => fs.writeFileSync(path.join(dir, sid(n) + '.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+put(2, [out('a', '2026-11-21T10:00:00Z'), { type: 'cost-state', totalCostUSD: 20 }]); // current
+put(3, [out('b', '2026-11-21T10:00:00Z'), { type: 'cost-state', totalCostUSD: 20 }, out('c', '2026-11-21T11:00:00Z')]); // stale
+put(4, [out('d', '2026-11-21T10:00:00Z'), { type: 'cost-state', totalCostUSD: 0 }]); // zero
+put(5, [out('e', '2026-11-21T10:00:00Z'), { type: 'cost-state', totalCostUSD: 20 }]); // a subagent ran later
+fs.mkdirSync(path.join(dir, sid(5), 'subagents'), { recursive: true });
+fs.writeFileSync(path.join(dir, sid(5), 'subagents', 'agent-1.jsonl'), JSON.stringify({ ...out('f', '2026-11-21T12:00:00Z'), isSidechain: true }) + '\n');
+
 const { estimateCost } = await import('../src/pricing.ts');
 const { scanAll } = await import('../src/scan.ts');
-const { sessionCost } = await import('../src/stats.ts');
+const { bestCost, computeStats, sessionCost } = await import('../src/stats.ts');
 
 test('estimateCost: 1-hour writes at 2 × input, 5-minute at 1.25 ×', () => {
   // claude-opus-5-5 input is $4/M
@@ -51,9 +62,41 @@ test('estimateCost: 1-hour writes at 2 × input, 5-minute at 1.25 ×', () => {
 
 test('claude adapter keeps the TTL split from usage.cache_creation', async () => {
   const { projects } = await scanAll();
-  const s = projects.find((p) => p.path === proj)!.sessions[0];
+  const s = projects.find((p) => p.path === proj)!.sessions.find((x) => x.id === sid(1))!;
   assert.equal(s.tokens!.cacheWrite, 3 * M);
   assert.equal(s.tokens!.cacheWrite1h, M);
   // 1M × $8 (1h) + 2M × $5 (5m)
   assert.equal(sessionCost(s).estimated, 18);
+});
+
+test('model names from Copilot, gateways, Bedrock and UIs get the API price', () => {
+  const u = { input: M, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const m of ['claude-sonnet-4-5', 'claude-sonnet-4.5', 'Claude Sonnet 4.5', 'anthropic/claude-sonnet-4.5', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'global.anthropic.claude-sonnet-4-5'])
+    assert.equal(estimateCost(m, u), 3, m);
+  assert.equal(estimateCost('claude-opus-4.6', u), 5); // not claude-opus-4 ($15)
+  assert.equal(estimateCost('claude-opus-5.5', u), 4);
+  assert.equal(estimateCost('gpt-5', u), undefined);
+});
+
+test('a stale or zero cost-state snapshot falls back to the token estimate', async () => {
+  const { projects } = await scanAll();
+  const p = projects.find((x) => x.path === proj)!;
+  const cost = (n: number) => {
+    const s = p.sessions.find((x) => x.id === sid(n))!;
+    return { recorded: s.costUSD, best: bestCost(sessionCost(s)) };
+  };
+  assert.deepEqual(cost(2), { recorded: 20, best: 20 });
+  assert.deepEqual(cost(3), { recorded: undefined, best: 40 }); // 2M output × $20
+  assert.deepEqual(cost(4), { recorded: undefined, best: 20 });
+  assert.deepEqual(cost(5), { recorded: undefined, best: 40 });
+  assert.equal(bestCost({ recorded: 0, estimated: 7 }), 7);
+});
+
+test('stats: unpriced models are counted apart, not shown as a real $0', async () => {
+  const { projects } = await scanAll();
+  const fake = { ...projects[0], id: 'x', path: '/x', sessions: [{ tool: 'copilot-cli' as const, id: 'c', start: Date.now(), end: Date.now(), models: ['gpt-5'], tokens: { input: 500, output: 500, cacheRead: 0, cacheWrite: 0 } }] };
+  const st = computeStats([fake]);
+  assert.equal(st.byProject[0].cost, 0);
+  assert.equal(st.byProject[0].unpricedTokens, 1000);
+  assert.equal(st.byTool['copilot-cli'].unpricedTokens, 1000);
 });

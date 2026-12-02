@@ -41,7 +41,9 @@ const badge = (t: Tool) => { const i = TOOLS[t]; return i ? c(`38;5;${i.ansi}`)(
  * function cd's to the dir and runs a fixed command chosen by tool, with the id re-validated.
  */
 /**
- * PowerShell equivalent: add to $PROFILE once (`airecall init powershell >> $PROFILE`).
+ * PowerShell equivalent: add to $PROFILE once (`airecall init powershell | Add-Content $PROFILE`,
+ * after creating the profile folder, which a fresh Windows account doesn't have). Add-Content, not
+ * `>>`: Windows PowerShell 5.1's `>>` writes UTF-16 and would mix encodings in an existing profile.
  * Calls the real airecall.cmd shim (Application) so the function doesn't recurse, never evaluates output.
  */
 const POWERSHELL_FUNCTION = `# airecall: bare \`airecall\` opens the browser picker, then cd's + resumes the chosen session
@@ -79,57 +81,96 @@ airecall() {
 }
 `;
 
-const HELP = `${bold('Walshard AI Recall')} (airecall) — find and resume AI agent projects (${TOOL_IDS.map((t) => TOOLS[t]!.label).join(', ')})
-
-${bold('Usage')}
-  airecall                          open the picker in the browser; on choice the server
-                                 stops and the agent resumes right here, in the project folder
-  airecall list [filter] [--json]   list all projects, newest first
-  airecall show <filter|#>          details for one project in the terminal
-  airecall stats [filter] [--days N] [--json]   tokens + cost by tool, model, project, day
-  airecall search <words…> [--from D --to D] [--json]   full-text: paths, titles, memory, plans, all prompts
-  airecall history [filter] [--period P | --from D --to D | --days N] [--brief] [--limit N] [--json]
-                                 what you did in a date range, per project: sessions, every
-                                 request, last replies, cost (markdown; made for AI agents too)
-  airecall summarize [P | --from D --to D | --days N] [--tool claude] [--print]
-                                 start an AI tool that reads that history and writes a report,
-                                 e.g. airecall summarize last-quarter · q3 · past 3 months
-  airecall health [filter] [--period P] [--json]   tools, MCP servers, grouped failures, models
-                                 and agent versions compared, alerts (default: last 30 days)
-  airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]
-                                 alerts only (budgets, cost spikes, loops, failing tools); exit 1 if any
-  airecall trace <session-id> [--limit N] [--json]   a session's timeline: requests → model
-                                 and tool calls with time, tokens, cost, failures (Claude Code)
-  airecall timesheet [filter] [--period P] [--json]  active hours per project per day
-  airecall export [filter] [--period P] --format evals|otel [--content]
-                                 sessions as eval JSONL, or OpenTelemetry GenAI traces (OTLP/JSON)
-                                 for Sentry, Grafana, Langfuse…; stdout only, nothing is sent
-  airecall ask "<question>" [--tool claude] [--print]   an AI tool answers from your history
-  airecall pick [filter]            choose a project interactively; prints its path
-  airecall ui [--port 4545] [--no-open]   open the local web dashboard
-  airecall go [--print|--path]      pick in the browser; server stops on choice; resumes here
-                                 (--print: print the resume command, --path: just the path)
-  airecall forget <filter|session-id>   delete matching sessions from airecall's index
-  airecall purge                    delete airecall's whole index (${tildify(STORE_FILE)})
-  airecall version               print the installed version (also --version, -v)
-  airecall help
-
-${bold('Dates')}: YYYY-MM-DD, today or yesterday, local time; ranges include both days. history and
-summarize default to the last 7 days; --to alone means that one day.
-${bold('Periods')} (P): ${PERIODS_HELP}.
-A period still running ends today; q1..q4 alone is the latest one that has started.
-
-${bold('For AI agents')}: tell your agent it can run \`airecall history --from D --to D\` and
-\`airecall search <words> --from D --to D\` to read your past AI coding work (read-only, local).
-
-${bold('Optional setup')} (once — also leaves your shell in the project after you quit the agent;
-writes a static function, nothing is eval'd at shell startup):
-  airecall init zsh >> ~/.zshrc               ${dim('# bash: ~/.bashrc')}
-  airecall init powershell >> $PROFILE        ${dim('# Windows PowerShell')}
-
-${bold('Terminal-only picker')}:
-  cr() { local p; p="$(airecall pick "$@")" || return; cd "$p" && claude --resume; }
-`;
+/** Help: one row per command; long commands put the description on the next line. */
+function helpText(): string {
+  const W = 44;
+  const row = (cmd: string, desc: string) => (cmd.length <= W - 4 ? `  ${cmd.padEnd(W - 2)}${desc}` : `  ${cmd}\n${' '.repeat(W)}${desc}`);
+  /** wrap a comma list to ~96 columns, continuation lines indented */
+  const wrap = (items: string[], indent: number, first = indent) => {
+    const lines: string[] = [];
+    let cur = '';
+    for (const it of items) {
+      const next = cur ? `${cur}, ${it}` : it;
+      if ((lines.length ? indent : first) + next.length > 96 && cur) {
+        lines.push(cur + ',');
+        cur = it;
+      } else cur = next;
+    }
+    lines.push(cur);
+    return lines.join('\n' + ' '.repeat(indent));
+  };
+  const sec = (title: string, rows: [string, string][]) => `${bold(title)}\n${rows.map(([c, d]) => row(c, d)).join('\n')}\n`;
+  return [
+    `${bold('AI Recall')} ${dim('v' + version())} — find, resume, summarize and monitor AI coding sessions.`,
+    dim(`Local only. Reads: ${wrap(TOOL_IDS.map((t) => TOOLS[t]!.label), 2, 18)}`),
+    '',
+    sec('Find & resume', [
+      ['airecall', 'browser picker; resumes the agent in this terminal'],
+      ['airecall ui [--port N] [--no-open]', 'long-running dashboard'],
+      ['airecall list [filter] [--json]', 'projects, newest first (or: airecall <filter>)'],
+      ['airecall show <filter|#>', "one project's details"],
+      ['airecall pick [filter]', 'terminal picker; prints the chosen path'],
+      ['airecall search <words…> [range] [--json]', 'paths, titles, memory, plans, every prompt'],
+      ['airecall go [--print|--path]', 'browser picker; prints the command or path'],
+    ]),
+    sec('History & summaries', [
+      ['airecall history [filter] [range] [--brief] [--limit N] [--json]', 'per project: sessions, requests, replies, commits, cost'],
+      ['airecall summarize [period] [--tool T] [--print]', 'an AI tool reads your history and writes a report'],
+      ['airecall ask "<question>" [--tool T] [--print]', 'an AI tool answers from your history'],
+      ['airecall timesheet [filter] [range] [--json]', 'active hours per project per day'],
+    ]),
+    sec('Health & cost', [
+      ['airecall health [filter] [range] [--json]', 'tools, MCP servers, grouped failures, models, alerts'],
+      ['airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]', 'alerts only; exit 1 if any (cron, status line)'],
+      ['airecall trace <session-id> [--limit N] [--json]', "a session's model and tool calls: time, cost, failures"],
+      ['airecall stats [filter] [--days N] [--json]', 'tokens and cost by tool, model, project, day'],
+      ['airecall export [filter] [range] --format evals|otel [--content]', 'eval JSONL or OpenTelemetry traces, to stdout'],
+    ]),
+    sec('Index & setup', [
+      ['airecall forget <filter|session-id>', "remove sessions from airecall's index"],
+      ['airecall purge', `delete the index (${tildify(STORE_FILE)})`],
+      ['airecall init zsh|bash|powershell', 'print the optional shell function (below)'],
+      ['airecall version | help', 'the installed version / this help'],
+    ]),
+    `${bold('Ranges')} ${dim('(history, search, health, timesheet, export, summarize)')}
+  --period P        ${wrap(PERIODS_HELP.split(', '), 20)}
+  --from D --to D   YYYY-MM-DD, today or yesterday; local days, both included; --to alone = that day
+  --days N          the last N days
+  Default: the last 7 days (health: 30). Running periods end today; q1…q4 alone = the latest
+  one that has started. summarize also takes words: airecall summarize last quarter
+`,
+    `${bold('Examples')}
+  airecall summarize last-quarter
+  airecall history shop-api --period last-week
+  airecall ask "what broke most often last month?"
+  airecall health --period 7d
+  airecall trace 4b8e8a51
+  airecall export --period q3 --format otel > traces.json
+`,
+    `${bold('For AI agents')} ${dim('(put in CLAUDE.md / AGENTS.md)')}
+  To read my past AI coding work, run: airecall history --period last-week,
+  airecall search <words> --period 3m, airecall health. Read-only and local.
+`,
+    `${bold('Environment')}
+  AIRECALL_BUDGET="day=20,week=100,month=300"   budgets for alerts (USD, API-price estimate)
+  AIRECALL_PORT=4545       default port for airecall ui
+  AIRECALL_NO_INDEX=1      don't keep airecall's index · AIRECALL_INDEX_DAYS=365 retention
+  AIRECALL_DATA=~/.airecall   where the index, summaries and questions live
+  NO_COLOR=1               plain output
+`,
+    `${bold('Optional shell setup')} ${dim('(once; your shell stays in the project after the agent exits)')}
+  airecall init zsh >> ~/.zshrc          ${dim('# bash: ~/.bashrc')}
+  ${dim('# PowerShell (Windows): the first line creates the profile folder if it is missing')}
+  New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
+  airecall init powershell | Add-Content $PROFILE
+`,
+    `${bold('More')}
+  Docs:    https://github.com/vladcioaba/airecall#readme
+  Issues:  https://github.com/vladcioaba/airecall/issues
+  Update:  npm install -g airecall@latest
+`,
+  ].join('\n');
+}
 
 /**
  * "Resume here": start the agent in the chosen folder, attached to this terminal.
@@ -439,12 +480,12 @@ async function main(argv: string[]): Promise<void> {
     case '--version':
     case '-v':
     case '-V':
-      process.stdout.write(`walshard-ai-recall ${version()}\n`);
+      process.stdout.write(`airecall ${version()}\n`);
       return;
     case 'help':
     case '--help':
     case '-h':
-      process.stdout.write(HELP);
+      process.stdout.write(helpText());
       return;
     default:
       // unknown options must not silently turn into a project search (e.g. old builds: `-v` listed projects)
@@ -653,7 +694,7 @@ function printStats(st: ReturnType<typeof computeStats>, filter: string): void {
     h('By tool');
     const max = Math.max(...tools.map(([, b]) => totalTokens(b.tokens)));
     for (const [tool, b] of tools)
-      w(`  ${(TOOL_NAME[tool] ?? tool).padEnd(16)} ${bar(totalTokens(b.tokens), max)} ${num(totalTokens(b.tokens)).padStart(7)}  ${money(b.cost).padStart(8)}  ${dim(b.sessions + ' sessions')}`);
+      w(`  ${(TOOL_NAME[tool] ?? tool).padEnd(16)} ${bar(totalTokens(b.tokens), max)} ${num(totalTokens(b.tokens)).padStart(7)}  ${(b.cost > 0 || !b.unpricedTokens ? money(b.cost) : 'n/a').padStart(8)}  ${dim(b.sessions + ' sessions')}`);
   }
 
   const models = Object.entries(st.byModel).sort((a, b) => b[1].cost - a[1].cost || totalTokens(b[1].tokens) - totalTokens(a[1].tokens));
@@ -668,7 +709,7 @@ function printStats(st: ReturnType<typeof computeStats>, filter: string): void {
     h('Top projects');
     const max = Math.max(...st.byProject.map((p) => p.cost));
     for (const p of st.byProject.slice(0, 12))
-      w(`  ${tildify(p.path).slice(-34).padEnd(34)} ${bar(p.cost, max, 14)} ${money(p.cost).padStart(8)}  ${num(p.tokens).padStart(7)}  ${dim(p.sessions + ' sess · ' + relDate(p.lastActive).trim())}`);
+      w(`  ${tildify(p.path).slice(-34).padEnd(34)} ${bar(p.cost, max, 14)} ${(p.cost > 0 || !p.unpricedTokens ? money(p.cost) : 'n/a').padStart(8)}  ${num(p.tokens).padStart(7)}  ${dim(p.sessions + ' sess · ' + relDate(p.lastActive).trim())}`);
   }
 
   if (st.daily.some((d) => d.tokens)) {

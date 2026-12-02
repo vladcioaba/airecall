@@ -66,8 +66,19 @@ export function totalTokens(u: Usage): number {
   return u.input + u.output + u.cacheRead + u.cacheWrite;
 }
 
+/**
+ * Model ids differ by where Claude runs: Copilot writes `claude-sonnet-4.5`, gateways
+ * `anthropic/claude-…`, Bedrock `us.anthropic.claude-…`, some UIs `Claude Sonnet 4.5`.
+ * All become the API form `claude-sonnet-4-5…` before the price lookup.
+ */
+export function canonicalModel(model: string): string {
+  const m = model.trim().toLowerCase().replace(/\s+/g, '-').replace(/(\d)\.(?=\d)/g, '$1-');
+  const i = m.indexOf('claude-');
+  return i > 0 ? m.slice(i) : m;
+}
+
 export function rateFor(model: string): Rate | undefined {
-  const m = model.toLowerCase().replace(/^(anthropic\.|us\.anthropic\.)/, '');
+  const m = canonicalModel(model);
   return RATES.find(([prefix]) => m === prefix || m.startsWith(prefix + '-') || m.startsWith(prefix + '@') || m.startsWith(prefix + '['))?.[1];
 }
 

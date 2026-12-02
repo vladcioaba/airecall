@@ -1,4 +1,4 @@
-# Walshard AI Recall
+# <img src="https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/icon.svg" width="40" height="40" align="top" alt=""> AI Recall
 
 `airecall` finds every folder you used an AI coding tool in, even when you forgot the path, and shows
 its sessions, memory, last replies, tokens and cost. One project can hold sessions from many tools: Claude
@@ -19,16 +19,18 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
   time, tokens, cost and failures. **Timesheet**: active hours per project per day. **Export**:
   eval JSONL or OpenTelemetry GenAI traces for Sentry, Grafana or Langfuse. Commits made by an
   agent show on its session.
-- **Discover CLIs** lists the tools AI Recall knows, with their pages and official install commands.
+- **More** (⋯, or `?`): **Discover CLIs** lists the tools AI Recall knows, with their pages and official
+  install commands; then About (GitHub link), command line tips, keyboard shortcuts and the snippet
+  for AI agents.
   The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
 Read-only towards agent folders. Nothing leaves your machine.
 
-![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/walshard-ai-recall/main/docs/screenshot-project.png)
+![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-project.png)
 
 <details><summary>Usage &amp; cost view</summary>
 
-![Usage and cost across tools, models and projects](https://raw.githubusercontent.com/vladcioaba/walshard-ai-recall/main/docs/screenshot-stats.png)
+![Usage and cost across tools, models and projects](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-stats.png)
 
 </details>
 
@@ -79,8 +81,11 @@ Node ≥ 22.13. No runtime dependencies.
 ## Install
 
 ```bash
-npm install -g walshard-ai-recall
+npm install -g airecall
 ```
+
+Upgrading from the old package name? Run `npm uninstall -g walshard-ai-recall` first: both install the
+`airecall` command.
 
 Optional: `airecall init zsh >> ~/.zshrc` (or `~/.bashrc`) installs a small static shell function
 (nothing eval'd at startup) so your shell also stays in the project folder after you quit the agent.
@@ -88,14 +93,19 @@ Optional: `airecall init zsh >> ~/.zshrc` (or `~/.bashrc`) installs a small stat
 Windows (PowerShell):
 
 ```powershell
-npm install -g walshard-ai-recall
-airecall init powershell >> $PROFILE   # optional, same as above; then open a new PowerShell window
+npm install -g airecall
+# optional, same as above (the first line creates the profile folder if it is missing):
+New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
+airecall init powershell | Add-Content $PROFILE
 ```
+
+Then open a new PowerShell window. If it says running scripts is disabled, your execution policy
+blocks profiles: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` allows local ones.
 
 From source (development):
 
 ```bash
-git clone https://github.com/vladcioaba/walshard-ai-recall && cd walshard-ai-recall
+git clone https://github.com/vladcioaba/airecall && cd airecall
 npm install && npm run build && npm link
 node src/cli.ts list            # Node ≥ 23.6 runs the TypeScript sources directly
 ```
