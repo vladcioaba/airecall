@@ -121,6 +121,7 @@ function helpText(): string {
     ]),
     sec('Health & cost', [
       ['airecall health [filter] [range] [--json]', 'tools, MCP servers, grouped failures, models, alerts'],
+      ['airecall skills [words] [--unused|--updates|--deprecated|--removable] [--all] [--json]', 'your skills: use, on/off, context cost, updates, what to remove (--all: project skills too)'],
       ['airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]', 'alerts only; exit 1 if any (cron, status line)'],
       ['airecall trace <session-id> [--limit N] [--json]', "a session's model and tool calls: time, cost, failures"],
       ['airecall stats [filter] [--days N] [--json]', 'tokens and cost by tool, model, project, day'],
@@ -331,6 +332,31 @@ async function main(argv: string[]): Promise<void> {
       const h = computeHealth(projects, r, budgets());
       if (flags.has('--json')) return void process.stdout.write(JSON.stringify(h, null, 2) + '\n');
       printHealth(h, filter);
+      return;
+    }
+    case 'skills': {
+      // read-only here; turning skills on/off and removing them happens in the dashboard
+      const { skillInventory } = await import('./skills.ts');
+      const scan = await scanAll();
+      const inv = skillInventory(scan.projects);
+      let rows = inv.skills;
+      if (filter) rows = rows.filter((r) => `${r.name} ${r.description ?? ''} ${r.path ?? ''}`.toLowerCase().includes(filter));
+      if (flags.has('--unused')) rows = rows.filter((r) => !r.sessions && r.origin !== 'missing');
+      for (const [flag, kind] of [['--updates', 'update'], ['--deprecated', 'deprecated'], ['--removable', 'remove']] as const) if (flags.has(flag)) rows = rows.filter((r) => r.flags.some((f) => f.kind === kind));
+      if (!flags.has('--all')) rows = rows.filter((r) => !r.projectPath); // your own skills; --all adds every project's
+      if (flags.has('--json')) return void process.stdout.write(JSON.stringify(rows, null, 2) + '\n');
+      if (!rows.length) return void process.stdout.write(dim(flags.has('--updates') ? 'Nothing to update.\n' : flags.has('--deprecated') ? 'Nothing deprecated.\n' : flags.has('--removable') ? 'Nothing to suggest removing.\n' : 'No skills found.\n'));
+      const W = Math.min(40, Math.max(...rows.map((r) => r.name.length)));
+      for (const r of rows) {
+        const state = r.tools.map((t) => (t.mode === 'on' ? TOOLS[t.tool]?.short ?? t.tool : dim(`${TOOLS[t.tool]?.short ?? t.tool}:${t.mode}`))).join(' ');
+        const use = r.sessions ? `${r.agent + r.you}× in ${r.sessions} session${r.sessions === 1 ? '' : 's'}` : r.active ? 'always on' : dim(inv.thin ? 'no use found' : 'never used');
+        process.stdout.write(`${r.name.length > W ? r.name.slice(0, W - 1) + '…' : r.name.padEnd(W)}  ${dim(r.origin.padEnd(8))}  ${use.padEnd(24)}  ${r.listTokens ? dim(`~${r.listTokens} tok`) : ''}  ${state}\n`);
+        for (const f of r.flags) process.stdout.write(`${' '.repeat(Math.min(W, 4))}${f.kind === 'update' ? '↑' : f.kind === 'deprecated' ? '!' : '−'} ${dim(f.text)}${f.cmd ? `  ${f.cmd}` : ''}\n`);
+      }
+      const idle = rows.filter((r) => !r.sessions && !r.active && r.listTokens && !r.projectPath); // project skills load only in their project
+      if (inv.thin)
+        process.stdout.write(dim(`\nOnly ${inv.sessions} session${inv.sessions === 1 ? ' is' : 's are'} still on disk: too few to tell which skills you don't use, so none are suggested for removal as unused yet.\nClaude Code deletes transcripts after 30 days; add "cleanupPeriodDays": 365 to ~/.claude/settings.json to keep a year.\n`));
+      else if (idle.length) process.stdout.write(dim(`\n${idle.length} never-used skill${idle.length === 1 ? '' : 's'} add ~${idle.reduce((n, r) => n + r.listTokens, 0)} tokens to every Claude Code session. Turn them off or remove them in \`airecall ui\` → More → Skills.\n`));
       return;
     }
     case 'check': {

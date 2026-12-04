@@ -16,7 +16,7 @@ import { bestCost, sessionCost } from './stats.ts';
 import { syncStore } from './store.ts';
 import type { Contribution, GitInfo, InstructionFile, Project, Prompt, Tool } from './types.ts';
 import { validPath } from './resume.ts';
-import { HOME, clean, readText, readdir, redact, slug, stat } from './util.ts';
+import { HOME, clean, readText, readdir, redact, skillName, slug, stat } from './util.ts';
 
 const MAX_PROMPTS = 50;
 
@@ -201,6 +201,18 @@ function finalize(p: Project): Prompt[] {
   const allPrompts = p.prompts;
   if (!p.promptCount) p.promptCount = p.sessions.reduce((n, s) => n + (s.userMessages ?? 0), 0);
   p.prompts = p.prompts.slice(0, MAX_PROMPTS);
+
+  // typed /commands from Claude's prompt history (skill use the deleted transcripts no longer show)
+  const claudePrompts = allPrompts.filter((x) => x.tool === 'claude');
+  if (claudePrompts.length) {
+    const list: NonNullable<Project['typed']>['list'] = [];
+    for (const x of claudePrompts) {
+      if (list.length >= 5000) break;
+      const name = x.text.startsWith('/') ? skillName(/^\/(\S+)/.exec(x.text)?.[1]) : undefined;
+      if (name) list.push({ name, ts: x.ts, sid: x.sid });
+    }
+    p.typed = { since: claudePrompts[claudePrompts.length - 1]!.ts, list };
+  }
 
   let lo = Infinity;
   let hi = 0;

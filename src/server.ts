@@ -16,6 +16,7 @@ import { writeInto } from './handoff.ts';
 import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
+import { pluginCommand, removeSkill, setSkillMode, skillInventory, skillPath, type SkillMode } from './skills.ts';
 import { bestCost, computeStats, sessionCost } from './stats.ts';
 import type { Project, Tool } from './types.ts';
 import { dict, tildify } from './util.ts';
@@ -39,7 +40,8 @@ async function getScan(force = false): Promise<ScanResult> {
 
 /** List view: drop heavy fields. */
 function summary(p: Project) {
-  const { memory, prompts, plans, sessions, ...rest } = p;
+  const { memory, prompts, plans, sessions, typed, ...rest } = p;
+  void typed;
   const memoryTypes = dict<number>();
   for (const m of memory) memoryTypes[m.type ?? 'other'] = (memoryTypes[m.type ?? 'other'] ?? 0) + 1;
   return {
@@ -65,6 +67,8 @@ function detail(p: Project) {
     // events/turnMs feed `airecall health`; the page only needs the counts
     sessions: p.sessions.map(({ events, turnMs, ...s }) => ({
       ...s,
+      // the offered-skill names are long; the Skills tab gets them aggregated from /api/skills
+      skills: s.skills && { ...s.skills, names: undefined },
       // recorded by the agent when it logged a current total, else API-price estimate
       cost: bestCost(sessionCost(s)) || undefined,
       failures: events?.filter((e) => e.kind === 'tool' || e.kind === 'api').length || undefined,
@@ -315,12 +319,65 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         return json(res, { ok: true });
       }
     }
+    if (url.pathname.startsWith('/api/skills')) return skillsApi(req, res, url, route);
     const m = /^GET \/api\/projects\/([A-Za-z0-9_-]{1,120})$/.exec(route);
     if (m) {
       const scan = await getScan();
       const p = scan.projects.find((x) => x.id === m[1]);
       if (!p) throw new HttpError(404, 'not found');
       return json(res, detail(p));
+    }
+    throw new HttpError(404, 'not found');
+  }
+
+  /** Skills: inventory (all projects, or one with ?project=), and the changes the Skills views make. */
+  async function skillsApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, route: string) {
+    const scan = await getScan();
+    const projectId = req.method === 'GET' ? url.searchParams.get('project') : undefined;
+    const body = req.method === 'POST' ? await readJsonBody(req) : {};
+    const pid = projectId ?? (typeof body.project === 'string' ? body.project : undefined);
+    const project = pid ? scan.projects.find((x) => x.id === pid) : undefined;
+    if (pid && !project) throw new HttpError(404, 'unknown project');
+    const inv = skillInventory(scan.projects, project);
+    const names = new Map(scan.projects.map((p) => [p.path, p.name]));
+    const fail = (e: unknown) => new HttpError(400, (e as Error).message);
+    switch (route) {
+      case 'GET /api/skills':
+        return json(res, {
+          ...inv,
+          project: project?.id,
+          skills: inv.skills.map((r) => ({ ...r, display: r.path ? tildify(r.path) : undefined, projectName: r.projectPath ? names.get(r.projectPath) : undefined })),
+        });
+      case 'POST /api/skills/mode': {
+        if (typeof body.id !== 'string' || !isTool(body.tool) || typeof body.mode !== 'string') throw new HttpError(400, 'bad request');
+        try {
+          return json(res, setSkillMode(inv, body.id, body.tool, body.mode as SkillMode, project));
+        } catch (e) {
+          throw fail(e);
+        }
+      }
+      case 'POST /api/skills/plugin': {
+        if (typeof body.plugin !== 'string' || !['enable', 'disable', 'uninstall'].includes(body.action)) throw new HttpError(400, 'bad request');
+        try {
+          return json(res, await pluginCommand(inv, body.plugin, body.action));
+        } catch (e) {
+          throw fail(e);
+        }
+      }
+      case 'POST /api/skills/remove': {
+        if (typeof body.id !== 'string') throw new HttpError(400, 'bad request');
+        try {
+          return json(res, removeSkill(inv, body.id));
+        } catch (e) {
+          throw fail(e);
+        }
+      }
+      case 'POST /api/skills/reveal': {
+        const p = typeof body.id === 'string' ? skillPath(inv, body.id) : undefined;
+        if (!p || !fs.existsSync(p)) throw new HttpError(404, 'no folder for this skill');
+        openWith('folder', p);
+        return json(res, { ok: true });
+      }
     }
     throw new HttpError(404, 'not found');
   }

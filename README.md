@@ -19,12 +19,26 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
   time, tokens, cost and failures. **Timesheet**: active hours per project per day. **Export**:
   eval JSONL or OpenTelemetry GenAI traces for Sentry, Grafana or Langfuse. Commits made by an
   agent show on its session.
+- **Skills** (the toolbox button or `k`, a Skills tab per project, `airecall skills`): every skill your tools can
+  load (your folders, project folders, Claude Code plugins and built-ins), which tools read each one,
+  how often sessions used it, and how many tokens its line adds to every Claude Code session. Tabs:
+  **Usage** (most used first; "always on" when a plugin's hooks or your status line run it every session), **Updatable** (a plugin's marketplace copy has a newer version, or a
+  skill's git checkout is behind its upstream; you get the command to copy), **Deprecated** (old
+  command files Claude Code loads as legacy commands, plugins dropped from their marketplace or
+  blocklisted, skills marked `deprecated:`), **Can remove** (never used, unused for 90 days,
+  a duplicate copy no tool needs, broken links, turned off everywhere), **Turned off**. Usage comes from the sessions still
+  on disk plus the /commands in Claude Code's prompt history; with fewer than 20 sessions (Claude Code
+  deletes transcripts after 30 days unless `cleanupPeriodDays` is higher) nothing is called unused yet.
+  Turn a skill on or off per tool
+  (Claude Code also has "name only" and "only when typed"), disable or uninstall a Claude Code plugin,
+  or remove a skill folder (moved to `~/.airecall/removed-skills/`, never deleted). Session rows show
+  the skills each session used.
 - **More** (⋯, or `?`): **Discover CLIs** lists the tools AI Recall knows, with their pages and official
   install commands; then About (GitHub link), command line tips, keyboard shortcuts and the snippet
   for AI agents.
   The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
-Read-only towards agent folders. Nothing leaves your machine.
+Read-only towards agent folders, except the skill changes you click. Nothing leaves your machine.
 
 ![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-project.png)
 
@@ -66,6 +80,25 @@ everything it reads as hostile:
 - **History and summaries:** read-only output on stdout. AI Recall never calls a model: `summarize` starts
   the tool you choose with a fixed sentence holding two validated dates, in `~/.airecall/summaries`
   (folder 0700, refused if it is a symlink or not yours).
+- **Skills:** only on your click, and only the setting each tool documents (from `tools.json`):
+
+  | Tool | Skill folders (user · project) | Turn one off |
+  |---|---|---|
+  | Claude Code | `~/.claude/skills` · `.claude/skills` | `skillOverrides` in `~/.claude/settings.json` · `.claude/settings.local.json` |
+  | Codex | `~/.agents/skills`, `~/.codex/skills` · `.agents/skills` | `[[skills.config]]` (`path`, `enabled = false`) in `~/.codex/config.toml` |
+  | Copilot CLI | `~/.copilot/skills`, `~/.claude/skills`, `~/.agents/skills` · `.github/skills`, `.claude/skills`, `.agents/skills` | `disabledSkills` in `~/.copilot/settings.json` |
+  | Gemini CLI | `~/.gemini/skills`, `~/.agents/skills` · `.gemini/skills`, `.agents/skills` | `skills.disabled` in `~/.gemini/settings.json` · `.gemini/settings.json` |
+  | OpenCode | `~/.config/opencode/skills` (+ `.claude`, `.agents`) · `.opencode/skills` | `permission.skill.<name> = "deny"` in `opencode.json` |
+  | Qwen, Kimi, Goose, Cline, VS Code | their documented folders | no per-skill setting: Remove only |
+
+  Settings files keep every other key; a file with comments (JSONC) is refused rather than rewritten,
+  and a symlinked file is written through, not replaced. Skill names and paths come from AI Recall's own
+  scan, never from the browser. Remove moves the folder into `~/.airecall/removed-skills/<time>-<name>/`
+  with a `RESTORE.txt`; it refuses anything that is not directly inside a skills folder. Plugins are
+  changed by Claude Code itself (`claude plugin enable|disable|uninstall --scope …`). Update checks
+  are local only: the marketplace copies Claude Code already downloaded, and `git rev-list` against the
+  remote refs of your last fetch (no network, no hooks). AI Recall never downloads an update; it shows
+  the command (`claude plugin update …`, `git pull --ff-only`) for you to run.
 - **Tool catalog:** `tools.json` ships with the package and is never fetched at runtime. Every entry is
   validated on load (plain-word commands, `https` links); a bad entry is skipped, not half-loaded.
   Install commands are only ever copied for you to run; airecall never installs anything.
@@ -126,6 +159,7 @@ airecall summarize last-quarter   # start an AI tool that reads that history and
                                # (q1…q4, 2025-q3, 3m, past 6 months, last-month, this-year, 2026-11…)
 airecall ask "what broke most often last month?"   # an AI tool answers from your history
 airecall health [--period 30d]    # tools, MCP servers, grouped failures, models/versions, alerts
+airecall skills [--unused|--updates|--deprecated|--removable] [--all]   # your skills: use, on/off, tokens, what to update or remove
 airecall check                    # alerts only; exit 1 if any (AIRECALL_BUDGET="day=20,week=100")
 airecall trace <session-id>       # a session's timeline (Claude Code)
 airecall timesheet --period last-week   # active hours per project per day
@@ -239,6 +273,7 @@ src/handoff.ts         builds and writes .airecall/HANDOFF.md
 src/history.ts         date-range history (airecall history), periods, timesheet, summarize/ask prompts
 src/health.ts          tools, MCP servers, grouped issues, model/version comparison, alerts
 src/trace.ts           session timeline from a Claude Code transcript
+src/skills.ts          skill inventory across tools, usage, on/off settings, plugin actions, remove
 src/export.ts          eval JSONL and OpenTelemetry GenAI (OTLP/JSON) export
 src/search.ts          full-text corpus + ranking
 src/store.ts           ~/.airecall session index (survives transcript cleanup; retention + forget/purge)

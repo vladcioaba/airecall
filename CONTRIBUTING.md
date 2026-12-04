@@ -30,6 +30,7 @@ Discover list, **New project** or **Continue in…**.
 | `resume` / `continue` | resume a session by `{id}` / resume the latest one. Give both or neither |
 | `prompt` | open an interactive session with an opening prompt (`{prompt}`), used by **Continue in…**. Leave it out if the tool has no such flag |
 | `reads` | `false` until AI Recall has a session reader for the tool |
+| `skills` | where the tool reads skills: `user` folders (start with `~/`) and `project` folders (relative), each holding `<name>/SKILL.md`. Optional `off`: the setting the tool documents for turning one skill off, as `{"type": "map", "key": "a.b", "value": "deny", "user": "~/…json", "project": "…json"}` (sets `key.<name>`), `{"type": "list", "key": …}` (adds the name to an array) or `{"type": "codex", "user": "~/.codex/config.toml"}`. Leave `off` out when the tool has no documented per-skill setting; AI Recall then offers Remove only |
 
 Rules, checked when AI Recall loads the file (a bad entry is skipped with a warning):
 
@@ -37,6 +38,8 @@ Rules, checked when AI Recall loads the file (a bad entry is skipped with a warn
 - `{id}` and `{prompt}` each appear exactly once where used.
 - Link to the tool's official page and copy install commands from its official README.
   Please mention the source in the pull request.
+- Skill folders and the `off` setting must come from the tool's own docs: AI Recall writes that
+  setting when someone clicks Off. Link the doc in the pull request.
 
 ## Add a session reader
 

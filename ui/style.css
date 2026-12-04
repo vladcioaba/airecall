@@ -382,3 +382,38 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .t-reply { margin: 0 14px 12px; }
 .ask { border-top: 1px solid var(--line); margin-top: 14px; }
 @media (max-width: 640px) { .wf-row { grid-template-columns: 1fr 50px; } .wf-track { display: none; } .turn summary { grid-template-columns: 1fr; } }
+
+/* skills */
+.sig.faint { opacity: .75; border-style: dashed; }
+.sig.skill { color: var(--text); }
+.skills-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 14px 0 10px; }
+.skills-bar input { flex: 1 1 180px; max-width: 280px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+.seg .n { opacity: .6; font-size: 11.5px; margin-left: 2px; }
+table.skills td { vertical-align: top; }
+.skill-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 140px; }
+.skill-ctl { display: inline-flex; align-items: center; gap: 4px; }
+.skill-ctl select { font: inherit; font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.skill-tog.is-off { text-decoration: line-through; opacity: .7; }
+.skill-acts { text-align: right; width: 1%; min-width: 120px; }
+.skill-acts .btn { margin: 0 0 4px 4px; }
+table.skills td:first-child { min-width: 240px; }
+.btn.danger { color: #e5534b; border-color: #e5534b66; }
+.btn.danger:hover:not(:disabled) { background: #e5534b18; }
+.brand .icon-btn { width: 30px; height: 30px; font-size: 15px; }
+.brand .icon-btn + .icon-btn { margin-left: 4px; }
+.skill-tabs { margin-top: 16px; flex-wrap: wrap; }
+.skill-tabs button { padding: 6px 14px; }
+.skill-help { flex: 1 1 100%; margin: 0; }
+.flag { font-size: 12.5px; margin: 3px 0 2px; color: var(--text); }
+.flag b { display: inline-block; width: 14px; text-align: center; font-weight: 700; }
+.flag code { font-size: 11.5px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
+.f-update b, .tag.t-update { color: var(--ok); }
+.f-deprecated b, .tag.t-deprecated { color: var(--warn); }
+.f-remove b, .tag.t-remove { color: var(--bad); }
+.tag.t-update { border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.tag.t-deprecated { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.tag.t-remove { border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.icon-btn svg { width: 17px; height: 17px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.thin-note { padding: 12px 14px; margin: 0 0 12px; border-color: var(--warn); line-height: 1.5; font-size: 13px; }
+.thin-note .btn { margin-left: 4px; }
+.tag.t-on { color: var(--ok); border-color: var(--ok); margin-top: 3px; display: inline-block; }

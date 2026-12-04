@@ -30,6 +30,46 @@ export interface ToolInfo {
   start?: string[];
   resume?: (id?: string) => string[];
   prompt?: (p: string) => string[];
+  skills?: SkillSpec;
+}
+
+/**
+ * Where a tool reads skills and how one is turned off (tools.json `skills`).
+ * user paths start with ~/ (home), project paths are relative to the project folder.
+ * off: map = settings JSON `key.<name> = value`; list = `<name>` in the `key` array; codex = a
+ * `[[skills.config]] path = …/SKILL.md, enabled = false` entry in config.toml.
+ */
+export interface SkillSpec {
+  user: string[];
+  project: string[];
+  /** Claude Code commands: flat <name>.md files */
+  commands?: { user: string[]; project: string[] };
+  off?: { type: 'map' | 'list' | 'codex'; key?: string; value?: string; user?: string; project?: string };
+}
+
+const USER_PATH = /^~\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,120}$/;
+const PROJECT_PATH = /^(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._][A-Za-z0-9._/-]{0,120}$/;
+const pathList = (v: unknown, re: RegExp): v is string[] => Array.isArray(v) && v.length <= 12 && v.every((x) => typeof x === 'string' && re.test(x));
+
+function parseSkills(v: any): SkillSpec | string {
+  if (!v || typeof v !== 'object') return 'bad skills';
+  if (!pathList(v.user, USER_PATH) || !pathList(v.project, PROJECT_PATH)) return 'bad skills paths';
+  const spec: SkillSpec = { user: v.user, project: v.project };
+  if (v.commands !== undefined) {
+    if (!pathList(v.commands?.user, USER_PATH) || !pathList(v.commands?.project, PROJECT_PATH)) return 'bad skills.commands';
+    spec.commands = { user: v.commands.user, project: v.commands.project };
+  }
+  if (v.off !== undefined) {
+    const o = v.off;
+    if (!['map', 'list', 'codex'].includes(o?.type)) return 'bad skills.off.type';
+    if (o.type !== 'codex' && (typeof o.key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){0,3}$/.test(o.key))) return 'bad skills.off.key';
+    if (o.type === 'map' && (typeof o.value !== 'string' || !/^[a-z-]{1,24}$/.test(o.value))) return 'bad skills.off.value';
+    if (o.user !== undefined && !(typeof o.user === 'string' && USER_PATH.test(o.user))) return 'bad skills.off.user';
+    if (o.project !== undefined && !(typeof o.project === 'string' && PROJECT_PATH.test(o.project))) return 'bad skills.off.project';
+    if (!o.user && !o.project) return 'skills.off needs user or project';
+    spec.off = { type: o.type, key: o.key, value: o.value, user: o.user, project: o.project };
+  }
+  return spec;
 }
 
 /** The fixed opening prompt for a handoff. Plain ASCII: no quotes, no shell metacharacters. */
@@ -71,6 +111,11 @@ function parse(id: string, e: any): ToolInfo | string {
     if (!isArgv(e.prompt, ['{prompt}']) || e.prompt.filter((w: string) => w === '{prompt}').length !== 1) return 'bad prompt (needs exactly one {prompt})';
     const tpl: string[] = e.prompt;
     t.prompt = (p) => tpl.map((w) => (w === '{prompt}' ? p : w));
+  }
+  if (e.skills !== undefined) {
+    const sk = parseSkills(e.skills);
+    if (typeof sk === 'string') return sk;
+    t.skills = sk;
   }
   return t;
 }

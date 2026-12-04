@@ -45,6 +45,25 @@ export interface Session {
   activeDaily?: Record<string, number>;
   /** How long each request took, prompt to the agent's last action, ms (capped list). Not persisted. */
   turnMs?: number[];
+  /** Skills the session used (and, for Claude Code, the skills it was offered). */
+  skills?: SessionSkills;
+}
+
+/** One skill's use in a session: called by the agent (skill tool, or it read the SKILL.md) or typed by you as /name. */
+export interface SkillUse {
+  agent: number;
+  you: number;
+  last?: number;
+}
+
+export interface SessionSkills {
+  used: Record<string, SkillUse>;
+  /** how many skills the agent was offered (Claude Code writes the list into the transcript) */
+  offered?: number;
+  /** rough size of that list in tokens (characters / 4) */
+  listTokens?: number;
+  /** names of the offered skills. Not persisted. */
+  names?: string[];
 }
 
 export interface ToolStat {
@@ -94,6 +113,8 @@ export interface Prompt {
   tool: Tool;
   text: string;
   ts: number;
+  /** the session it was typed in, when the tool's history says (Claude's history.jsonl) */
+  sid?: string;
 }
 
 export interface InstructionFile {
@@ -131,6 +152,8 @@ export interface Project {
     lastSessionId?: string;
   };
   totals: { costUSD: number; inputTokens: number; outputTokens: number; sessions: number };
+  /** /commands typed in Claude Code, from its prompt history: it outlives the transcripts Claude Code deletes */
+  typed?: { since: number; list: { name: string; ts: number; sid?: string }[] };
 }
 
 /** Partial contribution an adapter makes for a single project path. */

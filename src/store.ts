@@ -3,8 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validSessionId } from './resume.ts';
-import type { Session } from './types.ts';
-import { HOME, text } from './util.ts';
+import type { Session, SessionSkills, SkillUse } from './types.ts';
+import { HOME, num, skillName, text } from './util.ts';
 
 /**
  * airecall's own persistent index (~/.airecall/sessions.json).
@@ -81,12 +81,24 @@ function sanitize(e: any): Entry | undefined {
   const s = e?.session;
   if (!s || typeof e.path !== 'string' || !validSessionId(s.id)) return undefined;
   if (!isTool(s.tool)) return undefined;
-  const { firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, title, events, turnMs, commits, maxRepeat, ...rest } = s;
+  const { firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, title, events, turnMs, commits, maxRepeat, skills, ...rest } = s;
   void firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, events, turnMs;
   // keep numbers; commits without their subjects, loops without the command
   const keptCommits = Array.isArray(commits) ? commits.filter((c: any) => /^[0-9a-f]{7,40}$/.test(c?.hash)).slice(0, 100).map((c: any) => ({ hash: c.hash, ts: Number(c.ts) || undefined })) : undefined;
   const loop = maxRepeat && typeof maxRepeat.tool === 'string' ? { tool: text(maxRepeat.tool) ?? '', count: Number(maxRepeat.count) || 0, ts: Number(maxRepeat.ts) || undefined } : undefined;
-  return { path: e.path, seenAt: Number(e.seenAt) || 0, session: { ...rest, title: text(title), commits: keptCommits?.length ? keptCommits : undefined, maxRepeat: loop } };
+  return { path: e.path, seenAt: Number(e.seenAt) || 0, session: { ...rest, title: text(title), commits: keptCommits?.length ? keptCommits : undefined, maxRepeat: loop, skills: keepSkills(skills) } };
+}
+
+/** Skill counts only: the list of offered names is rebuilt from live transcripts, never stored. */
+function keepSkills(v: any): SessionSkills | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const used: Record<string, SkillUse> = Object.create(null);
+  for (const [k, u] of Object.entries<any>(v.used && typeof v.used === 'object' ? v.used : {}).slice(0, 200)) {
+    const n = skillName(k);
+    if (n && u && typeof u === 'object') used[n] = { agent: num(u.agent), you: num(u.you), last: num(u.last) || undefined };
+  }
+  const offered = num(v.offered) || undefined;
+  return Object.keys(used).length || offered ? { used, offered, listTokens: num(v.listTokens) || undefined } : undefined;
 }
 
 export function loadStore(): Stored {
@@ -196,7 +208,7 @@ export const STORE_FILE = FILE;
 
 /** ~/.airecall/summaries (or /asks): where `airecall summarize` / `ask` run the agent and it saves its
  *  report. Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
-export function summariesDir(name: 'summaries' | 'asks' = 'summaries'): string | undefined {
+export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' = 'summaries'): string | undefined {
   try {
     if (!safeDir(true)) return undefined;
     const dir = path.join(DIR, name);

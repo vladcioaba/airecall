@@ -71,6 +71,7 @@ async function load(refresh = false) {
     if (hid === 'stats') showStats(Number(htab) || 0);
     else if (hid === 'health') showHealth(htab === undefined ? 30 : Number(htab) || 0);
     else if (hid === 'more') showMore();
+    else if (hid === 'skills') showSkills();
     else if (hid === 'discover' && !refresh) showDiscover();
     else if (hid === 'new' && !refresh) showNewProject();
     else if (hid === 'summary' && !refresh) showSummary();
@@ -205,6 +206,7 @@ function renderDetail() {
     ['memory', 'Memory', p.memory.length],
     ['prompts', 'Prompts', p.promptCount],
     ['files', 'Agent files', p.instructions.length],
+    ['skills', 'Skills', usedSkillCount(p)],
     ...(p.todos.length || p.plans.length ? [['plans', 'Plans & todos', p.todos.length + p.plans.length]] : []),
   ];
   if (!tabs.some(([id]) => id === state.tab)) state.tab = 'overview';
@@ -263,6 +265,9 @@ function renderPane(p) {
       return filesPane(p);
     case 'plans':
       return plansPane(p);
+    case 'skills':
+      queueMicrotask(() => loadSkills(p.id));
+      return '<div id="skills-body"><p class="muted">Loading skills…</p></div>';
     default:
       return overviewPane(p);
   }
@@ -398,6 +403,9 @@ function sessionSignals(s) {
   if (fails) bits.push(`<span class="sig bad" title="Tool calls that failed">${fails} failed tool call${fails === 1 ? '' : 's'}</span>`);
   if (denied) bits.push(`<span class="sig warn" title="Tool calls denied by you or a permission rule">${denied} denied</span>`);
   if (s.maxRepeat?.count >= 5) bits.push(`<span class="sig warn" title="${esc(s.maxRepeat.detail ?? '')}">same ${esc(s.maxRepeat.tool)} call ${s.maxRepeat.count}× in a row</span>`);
+  const used = Object.entries(s.skills?.used ?? {}).sort((a, b) => b[1].agent + b[1].you - (a[1].agent + a[1].you));
+  if (used.length) bits.push(`<span class="sig skill" title="Skills this session used (called by the agent, or /name you typed)">skills: ${used.slice(0, 4).map(([n, u]) => esc(n) + (u.agent + u.you > 1 ? ' ×' + (u.agent + u.you) : '')).join(', ')}${used.length > 4 ? ` +${used.length - 4}` : ''}</span>`);
+  if (s.skills?.offered) bits.push(`<span class="sig faint" title="Skills Claude Code listed for the agent in this session, and roughly how many tokens that list took">${s.skills.offered} skills offered · ~${compact(s.skills.listTokens || 0)} tokens</span>`);
   if (s.commits?.length) bits.push(`<span class="sig" title="${esc(s.commits.map((c) => [c.hash?.slice(0, 9), c.subject].filter(Boolean).join(' ')).join('\n'))}">${s.commits.length} commit${s.commits.length === 1 ? '' : 's'}: ${esc(trunc(s.commits.at(-1).subject ?? s.commits.at(-1).hash ?? '', 60))}</span>`);
   return bits.length ? `<div class="sigs">${bits.join('')}</div>` : '';
 }
@@ -438,17 +446,19 @@ function renderTrace(show) {
 
 // ---------- sidebar header buttons: one view at a time ----------
 function pressNav(id) {
-  for (const b of ['stats-btn', 'health-btn', 'more-btn']) $('#' + b).setAttribute('aria-pressed', String(b === id));
+  for (const b of ['stats-btn', 'health-btn', 'skills-btn', 'more-btn']) $('#' + b).setAttribute('aria-pressed', String(b === id));
 }
 
 // ---------- more: discover CLIs, about, command line tips, shortcuts ----------
 const REPO = 'https://github.com/vladcioaba/airecall';
 const AGENT_SNIPPET = 'To read my past AI coding work, run: airecall history --period last-week, airecall search <words> --period 3m, airecall health. Read-only and local.';
-const MORE_KEYS = [['/', 'search projects'], ['↑ ↓', 'move between projects'], ['r', 'rescan'], ['s', 'usage & cost'], ['h', 'agent health'], ['?', 'this page'], ['Esc', 'leave search · close a dialog']];
+const MORE_KEYS = [['/', 'search projects'], ['↑ ↓', 'move between projects'], ['r', 'rescan'], ['s', 'usage & cost'], ['h', 'agent health'], ['k', 'skills'], ['?', 'this page'], ['Esc', 'leave search · close a dialog']];
 const MORE_CMDS = [
   ['airecall help', 'every command, ranges and examples'],
   ['airecall summarize last-month', 'an AI tool writes up a period of your work'],
   ['airecall history --period last-week', 'what you worked on, as Markdown'],
+  ['airecall skills --removable', 'skills you could remove, and why'],
+  ['airecall skills --updates', 'plugins and skill checkouts with a newer version on disk'],
   ['airecall health', 'failing tools, MCP servers, loops, alerts'],
   ['airecall check', 'exit code 1 when an alert fires (for cron or CI)'],
   ['airecall export --format otel > traces.json', 'sessions as OpenTelemetry traces'],
@@ -465,7 +475,7 @@ function showMore() {
   $('#detail').innerHTML = `
   <div class="wrap">
     <button class="btn back" data-act="back">← Projects</button>
-    <div class="title-row"><div><h2>More</h2><div class="path">${esc($('#ver').textContent || 'AI Recall')} · local and read-only</div></div></div>
+    <div class="title-row"><div><h2>More</h2><div class="path">${esc($('#ver').textContent || 'AI Recall')} · local</div></div></div>
 
     <h3 class="section-title">AI coding tools</h3>
     <div class="card more-row">
@@ -473,9 +483,15 @@ function showMore() {
       <button class="btn" data-act="discover">Discover CLIs…</button>
     </div>
 
+    <h3 class="section-title">Skills</h3>
+    <div class="card more-row">
+      <div><b>Skills</b><div class="s-sub">Every skill your AI tools can load: usage, context cost, updates, deprecated ones and what you could remove. Turn skills on or off per tool, or remove them. Also the toolbox button at the top (k).</div></div>
+      <button class="btn" data-act="skills">Open Skills</button>
+    </div>
+
     <h3 class="section-title">About</h3>
     <div class="card more-row">
-      <div class="s-sub">AI Recall reads the session files AI coding tools keep on this computer. It never changes them, and nothing leaves your machine.</div>
+      <div class="s-sub">AI Recall reads the session files AI coding tools keep on this computer and never changes them. It only writes when you ask: skill on/off settings, removed skills, handoff notes. Nothing leaves your machine.</div>
       <a class="btn small" href="${REPO}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </div>
 
@@ -491,6 +507,217 @@ function showMore() {
       <button class="btn small" data-act="copy" data-text="${esc(AGENT_SNIPPET)}">Copy</button>
     </div>
   </div>`;
+}
+
+// ---------- skills: what each tool can load, usage, on/off, remove ----------
+const SKILL_MODES = [['on', 'On'], ['name-only', 'Name only'], ['user-invocable-only', 'Only when typed'], ['off', 'Off']];
+const SKILL_MODE_HELP = 'On: the agent sees the skill and its description. Name only: listed without the description (fewer tokens). Only when typed: hidden from the agent, /name still works. Off: hidden everywhere.';
+const ORIGIN = { user: ['yours', 'A skill folder in your home directory'], project: ['project', 'A skill folder inside a project'], plugin: ['plugin', 'Part of a Claude Code plugin'], synced: ['claude.ai', 'Synced from your claude.ai account'], 'built-in': ['built-in', 'Comes with the tool'], missing: ['not found', 'Used by a session, but no longer on disk'] };
+
+function usedSkillCount(p) {
+  const n = new Set();
+  for (const s of p.sessions) for (const k of Object.keys(s.skills?.used ?? {})) n.add(k);
+  return n.size;
+}
+
+function showSkills(tab) {
+  state.view = 'skills';
+  state.selected = null;
+  if (tab) state.skillFilter = tab;
+  document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
+  pressNav('skills-btn');
+  document.querySelector('.app').classList.add('has-detail');
+  history.replaceState(null, '', '#skills');
+  $('#detail').innerHTML = `
+  <div class="wrap">
+    <button class="btn back" data-act="back">← Projects</button>
+    <div class="title-row"><div><h2>Skills</h2><div class="path">what your AI tools can load · on/off changes go to your user settings (a project's own skills: that project's settings)</div></div></div>
+    <div id="skills-body"><p class="muted">Loading skills…</p></div>
+  </div>`;
+  loadSkills(null);
+}
+
+async function loadSkills(projectId) {
+  const r = await api('/api/skills' + (projectId ? '?project=' + encodeURIComponent(projectId) : '')).catch(() => null);
+  if (!r) return pickerGone();
+  if (!r.ok) {
+    if ($('#skills-body')) $('#skills-body').innerHTML = `<p class="muted">${esc((await errText(r)) || 'Could not read skills')}</p>`;
+    return;
+  }
+  state.skills = await r.json();
+  state.skillsProject = projectId;
+  renderSkills();
+}
+
+/** POST a skill change, show what happened, reload the list. */
+async function skillChange(url, body, quiet) {
+  const r = await api(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, project: state.skillsProject || undefined }) }).catch(() => null);
+  if (!r) return pickerGone();
+  if (!r.ok) return toast(`Could not change it: ${(await errText(r)) || r.status}`);
+  const d = await r.json().catch(() => ({}));
+  toast(quiet ?? d.message ?? 'Done');
+  if (!quiet) loadSkills(state.skillsProject);
+}
+
+// tabs inside Skills: [id, label, what it shows]
+const SKILL_TABS = [
+  ['all', 'All', 'Every skill your AI tools can load.'],
+  ['usage', 'Usage', 'Skills your sessions used, most used first. "Used" counts loads by the agent and /commands you typed. "Always on" ones work without being loaded: their plugin\'s hooks run every session, or your status line runs them.'],
+  ['update', 'Updatable', 'A newer version is already on this computer: Claude Code plugins are compared with the marketplace copy Claude Code last downloaded, git checkouts with their upstream as of the last fetch. AI Recall never downloads updates itself: copy the command and run it.'],
+  ['deprecated', 'Deprecated', 'Old command files Claude Code loads as legacy commands, plugins dropped from their marketplace or blocklisted, and skills their author marked deprecated.'],
+  ['remove', 'Can remove', 'Suggestions: never used (once there are 20+ sessions to judge by), not used for 90 days, duplicates, broken links, turned off everywhere, or no installed tool reads them. Biggest context cost first. Remove moves a folder to ~/.airecall/removed-skills/; plugins are uninstalled by Claude Code.'],
+  ['off', 'Turned off', 'Turned off in at least one tool, or its plugin is disabled.'],
+];
+const FLAG_MARK = { update: '↑', deprecated: '!', remove: '−' };
+const FLAG_TAG = { update: 'update', deprecated: 'deprecated', remove: 'can remove' };
+const hasFlag = (r, k) => r.flags?.some((f) => f.kind === k);
+
+function skillFilterPass(r, f) {
+  if (f === 'usage') return r.sessions > 0 || !!r.active;
+  if (f === 'update' || f === 'deprecated' || f === 'remove') return hasFlag(r, f);
+  if (f === 'off') return r.tools.some((t) => t.mode !== 'on') || r.plugin?.enabled === false;
+  return true;
+}
+
+/** one row per plugin: updates and deprecation are about the whole plugin */
+function groupPlugins(rows, kind) {
+  const out = [];
+  const by = new Map();
+  for (const r of rows) {
+    if (!r.plugin) { out.push(r); continue; }
+    const g = by.get(r.plugin.id);
+    if (!g) { const x = { ...r, flags: [...r.flags], members: [r.name] }; by.set(r.plugin.id, x); out.push(x); continue; }
+    g.members.push(r.name);
+    g.listTokens += r.listTokens;
+    for (const fl of r.flags) if (fl.kind === kind && !g.flags.some((x) => x.text === fl.text)) g.flags.push(fl);
+  }
+  return out;
+}
+
+function renderSkills(keepFocus) {
+  const el = $('#skills-body');
+  const d = state.skills;
+  if (!el || !d) return;
+  const f = SKILL_TABS.some(([k]) => k === state.skillFilter) ? state.skillFilter : 'all';
+  const q = (state.skillQ ?? '').trim().toLowerCase();
+  // the global page shows your own skills; project skills live in each project's Skills tab unless you ask
+  const scopeAll = !state.skillsProject && state.skillScope === 'all';
+  const all = state.skillsProject || scopeAll ? d.skills : d.skills.filter((r) => !r.projectPath);
+  const matchQ = (r) => !q || (r.name + ' ' + (r.description ?? '') + ' ' + (r.display ?? '') + ' ' + (r.source ?? '') + ' ' + (r.flags ?? []).map((x) => x.text).join(' ')).toLowerCase().includes(q);
+  let rows = all.filter((r) => skillFilterPass(r, f) && matchQ(r));
+  if (f === 'usage') rows.sort((a, b) => b.agent + b.you - (a.agent + a.you) || b.sessions - a.sessions || !!b.active - !!a.active);
+  if (f === 'remove') rows.sort((a, b) => b.listTokens - a.listTokens || a.name.localeCompare(b.name));
+  if (f === 'update' || f === 'deprecated') rows = groupPlugins(rows, f);
+  const flagTab = f === 'update' || f === 'deprecated' || f === 'remove';
+  const used = all.filter((r) => r.sessions > 0).length;
+  const alwaysOn = all.filter((r) => !r.sessions && r.active).length;
+  // project skills load only in their own project: count the ones every session here gets
+  const everywhere = all.filter((r) => !r.projectPath || r.projectPath === state.detail?.path && state.skillsProject);
+  const idle = everywhere.filter((r) => !r.sessions && !r.active && r.listTokens > 0);
+  const idleTok = idle.reduce((n, r) => n + r.listTokens, 0);
+  const listTok = everywhere.reduce((n, r) => n + r.listTokens, 0);
+  const removable = everywhere.filter((r) => hasFlag(r, 'remove'));
+  const removeTok = removable.reduce((n, r) => n + r.listTokens, 0);
+  const counts = Object.fromEntries(SKILL_TABS.map(([k]) => [k, k === 'update' || k === 'deprecated' ? groupPlugins(all.filter((r) => skillFilterPass(r, k)), k).length : all.filter((r) => skillFilterPass(r, k)).length]));
+  const toolInfo = Object.fromEntries(d.tools.map((t) => [t.id, t]));
+  const where = (t) => (t.writes === 'project' ? 'this project' : 'your user settings (all projects)');
+  const control = (r, t) => {
+    const label = TOOL_SHORT[t.tool] ?? t.tool;
+    const info = toolInfo[t.tool];
+    const from = t.from ? ` · set in ${t.from === 'project' ? 'project' : 'user'} settings` : '';
+    if (!info?.toggle || r.origin === 'missing' || (t.tool === 'codex' && r.origin !== 'user' && r.origin !== 'project'))
+      return `<span class="badge ${esc(t.tool)}" title="${esc(info?.label ?? t.tool)} reads this skill. It has no setting AI Recall can change for one skill: remove it, or manage it in ${esc(info?.label ?? t.tool)}.">${esc(label)}</span>`;
+    if (t.tool === 'claude')
+      return `<label class="skill-ctl" title="${esc(SKILL_MODE_HELP)} Saved in ${where(t)}${from}."><span class="badge claude">${esc(label)}</span><select data-skill-mode data-id="${esc(r.id)}" data-tool="claude">${SKILL_MODES.map(([v, l]) => `<option value="${v}" ${t.mode === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+    const on = t.mode === 'on';
+    return `<button class="btn small skill-tog ${on ? '' : 'is-off'}" data-act="skill-mode" data-id="${esc(r.id)}" data-tool="${esc(t.tool)}" data-mode="${on ? 'off' : 'on'}" title="${esc(info.label)}: ${on ? 'on' : 'off'}${from}. Click to turn it ${on ? 'off' : 'on'} (saved in ${where(t)}).">${esc(label)} ${on ? 'on' : 'off'}</button>`;
+  };
+  const actions = (r) => {
+    const a = [];
+    for (const fl of r.flags ?? []) if (fl.cmd && fl.kind === 'update' && (f === 'update' || f === 'all')) a.push(`<button class="btn small" data-act="copy" data-text="${esc(fl.cmd)}" title="${esc(fl.cmd)}">Copy update</button>`);
+    if (r.path && r.origin !== 'built-in' && r.origin !== 'missing' && !r.broken) a.push(`<button class="btn small" data-act="skill-folder" data-id="${esc(r.id)}" title="${esc(r.display ?? '')}">Folder</button>`);
+    if (r.plugin) {
+      a.push(`<button class="btn small" data-act="skill-plugin" data-plugin="${esc(r.plugin.id)}" data-action="${r.plugin.enabled ? 'disable' : 'enable'}" ${d.claudeOnPath ? '' : 'disabled title="claude is not on PATH"'}>${r.plugin.enabled ? 'Disable plugin' : 'Enable plugin'}</button>`);
+      a.push(`<button class="btn small danger" data-act="skill-uninstall" data-plugin="${esc(r.plugin.id)}" ${d.claudeOnPath ? '' : 'disabled'}>Uninstall plugin</button>`);
+    } else if (r.removable) a.push(`<button class="btn small danger" data-act="skill-remove" data-id="${esc(r.id)}">Remove</button>`);
+    return a.join(' ');
+  };
+  // in a flag tab: why it is listed (and the command to run); elsewhere: a small tag per flag
+  const flagLines = (r) => (r.flags ?? []).filter((x) => x.kind === f).map((x) => `<div class="flag f-${x.kind}"><b aria-hidden="true">${FLAG_MARK[x.kind]}</b> ${esc(x.text)}${x.cmd ? ` <code>${esc(x.cmd)}</code>` : ''}</div>`).join('');
+  const flagTags = (r) => [...new Set((r.flags ?? []).map((x) => x.kind))].map((k) => ` <span class="tag t-${k}" title="${esc(r.flags.filter((x) => x.kind === k).map((x) => x.text).join(' · '))}">${FLAG_TAG[k]}</span>`).join('');
+  const tabInfo = SKILL_TABS.find(([k]) => k === f);
+  const since = d.since ? new Date(d.since).toLocaleDateString() : '';
+  const empty = { update: 'Nothing to update: every plugin matches its marketplace copy, and no skill checkout is behind its upstream.', deprecated: 'Nothing deprecated.', remove: 'Nothing to suggest removing.', usage: 'No session used a skill yet.', off: 'Nothing is turned off.' }[f] ?? 'No skills match.';
+  const third = f === 'remove' || f === 'update' || f === 'deprecated'
+    ? stat('Can remove', removable.length, removable.length ? `~${compact(removeTok)} tokens per Claude session` : 'nothing to suggest')
+    : d.thin
+      ? stat('No use found', idle.length, `in the ${d.sessions} session${d.sessions === 1 ? '' : 's'} still on disk`)
+      : stat('Never used', idle.length, idle.length ? `~${compact(idleTok)} tokens per session` : 'nothing idle');
+  const typedSince = d.typedSince ? new Date(d.typedSince).toLocaleDateString() : '';
+  // a short history makes "never used" meaningless: say so, and how to keep more
+  const thinNote = d.thin && (f === 'all' || f === 'usage' || f === 'remove') ? `<div class="card thin-note">
+      <b>Only ${fmt(d.sessions ?? 0)} session${d.sessions === 1 ? ' is' : 's are'} still on disk</b>, too few to tell which skills you don't use, so "Can remove" skips never-used skills for now.
+      Claude Code deletes transcripts after 30 days. To keep a year, add <code>"cleanupPeriodDays": 365</code> <button class="btn small" data-act="copy" data-text="&quot;cleanupPeriodDays&quot;: 365">Copy</button> to <code>~/.claude/settings.json</code>.
+      AI Recall keeps the counts of sessions it has read${typedSince ? `, and counts /commands you typed from Claude Code's prompt history (back to ${esc(typedSince)})` : ''}, so this fills in over time.
+    </div>` : '';
+  el.innerHTML = `
+    <div class="stats">
+      ${stat('Skills', all.length, `${used} used in ${state.skillsProject ? 'this project' : 'your sessions'}${alwaysOn ? ` · ${alwaysOn} always on` : ''}`)}
+      ${stat('Skill list', '~' + compact(listTok), `tokens in every Claude session${state.skillsProject ? ' here' : ''}`)}
+      ${third}
+    </div>
+    ${thinNote}
+    <nav class="seg skill-tabs" role="tablist" aria-label="Skills">${SKILL_TABS.map(([k, l, help]) => `<button role="tab" data-act="skill-filter" data-f="${k}" aria-pressed="${f === k}" aria-selected="${f === k}" title="${esc(help)}">${l} <span class="n">${counts[k]}</span></button>`).join('')}</nav>
+    <div class="skills-bar">
+      <p class="muted small skill-help">${esc(tabInfo[2])}</p>
+      ${state.skillsProject ? '' : `<div class="seg" role="group" aria-label="Which skills"><button data-act="skill-scope" data-s="global" aria-pressed="${!scopeAll}" title="Your own skills, plugins, claude.ai and built-in skills: what every session can load">Global</button><button data-act="skill-scope" data-s="all" aria-pressed="${scopeAll}" title="Also the skills inside each project">+ project skills</button></div>`}
+      <input id="skill-q" type="search" placeholder="Filter skills" value="${esc(state.skillQ ?? '')}" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="card table-wrap">
+      <table class="wide skills">
+        <thead><tr><th>Skill</th><th>Tools</th><th class="num" title="Times used (by the agent or typed by you), in how many sessions, and when last. Always on: it works without being loaded as a skill (plugin hooks, your status line)">Used</th><th class="num" title="Claude Code sessions that listed it for the agent">Offered</th><th class="num" title="Rough tokens its line adds to every Claude Code session">~Tokens</th><th></th></tr></thead>
+        <tbody>${rows.slice(0, 400).map((r) => `<tr>
+          <td>
+            <div class="s-title">${esc(r.members?.length > 1 ? r.plugin.id : r.name)} <span class="tag" title="${esc(ORIGIN[r.origin]?.[1] ?? '')}">${esc(ORIGIN[r.origin]?.[0] ?? r.origin)}</span>${r.kind === 'command' ? ' <span class="tag">command</span>' : ''}${r.plugin && !(r.members?.length > 1) ? ` <span class="tag" title="Claude Code plugin">${esc(r.plugin.id)}${r.plugin.enabled ? '' : ' · disabled'}</span>` : ''}${r.version ? ` <span class="tag" title="Installed version">${esc(r.version)}</span>` : ''}${r.projectName && !state.skillsProject ? ` <span class="tag">${esc(r.projectName)}</span>` : ''}${flagTab ? '' : flagTags(r)}</div>
+            ${flagTab ? flagLines(r) : ''}
+            ${r.members?.length > 1 ? `<div class="s-sub">${r.members.length} skills: ${esc(trunc(r.members.join(', '), 220))}</div>` : r.description ? `<div class="s-sub">${esc(trunc(r.description, 180))}</div>` : ''}
+            ${r.display || r.source ? `<div class="s-sub mono">${esc(r.display ?? '')}${r.source && !(r.display ?? '').includes(r.source.replace(/^git /, '')) ? `${r.display ? ' · ' : ''}${esc(r.source)}` : ''}</div>` : ''}
+          </td>
+          <td><div class="skill-tools">${r.members?.length > 1 ? r.tools.map((t) => `<span class="badge ${esc(t.tool)}">${esc(TOOL_SHORT[t.tool] ?? t.tool)}</span>`).join('') : r.tools.map((t) => control(r, t)).join('') || '<span class="faint">—</span>'}</div></td>
+          <td class="num" title="${r.agent} by the agent · ${r.you} typed by you${r.lastUsed ? ' · last ' + new Date(r.lastUsed).toLocaleString() : ''}">${r.agent + r.you || (r.active ? '' : '—')}${r.sessions ? `<div class="s-sub">${r.sessions} session${r.sessions === 1 ? '' : 's'}</div>` : ''}${r.lastUsed ? `<div class="s-sub">${rel(r.lastUsed)}</div>` : ''}${r.active ? `<div><span class="tag t-on" title="${esc(r.active)}">always on</span></div>` : ''}</td>
+          <td class="num">${r.offeredIn || '—'}</td>
+          <td class="num">${r.listTokens || '—'}</td>
+          <td class="skill-acts">${actions(r)}</td>
+        </tr>`).join('') || `<tr><td colspan="6" class="muted">${q ? 'No skills match.' : esc(empty)}</td></tr>`}</tbody>
+      </table>
+    </div>
+    ${rows.length > 400 ? `<p class="note">Showing 400 of ${rows.length}: filter to see the rest.</p>` : ''}
+    <p class="note">Usage covers the ${fmt(d.sessions ?? 0)} session${d.sessions === 1 ? '' : 's'} AI Recall can read${since ? ` (since ${esc(since)})` : ''}: Claude Code records every skill it loads; for Codex, Copilot CLI and Gemini a skill counts when the agent read its SKILL.md.${typedSince ? ` Skills you typed as /commands also count from Claude Code's prompt history (since ${esc(typedSince)}).` : ''} "Never used" means not used in those sessions. On/off changes apply to new sessions. Remove moves the folder to <code>~/.airecall/removed-skills/</code>, so you can put it back.</p>`;
+  if (keepFocus) { const i = $('#skill-q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+}
+
+function confirmSkillRemove(id) {
+  const r = state.skills?.skills.find((x) => x.id === id);
+  if (!r) return;
+  const readers = r.tools.map((t) => TOOL_LABEL[t.tool] ?? t.tool);
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Remove ${esc(r.name)}?</h2><button class="btn small" data-act="close-modal">Cancel</button></header>
+    <p>This moves <code>${esc(r.display ?? '')}</code> to <code>~/.airecall/removed-skills/</code>. Nothing is deleted: move it back to restore it.</p>
+    ${readers.length > 1 ? `<p class="muted small">This folder is shared: ${esc(readers.join(', '))} will all stop seeing it.</p>` : ''}
+    ${r.origin === 'project' ? '<p class="muted small">It is inside a project, so git will show it as deleted.</p>' : ''}
+    <div class="modal-actions"><button class="btn danger" data-act="skill-remove-go" data-id="${esc(id)}">Remove</button><button class="btn" data-act="close-modal">Cancel</button></div>`);
+}
+
+function confirmPluginUninstall(pluginId) {
+  const rows = state.skills?.skills.filter((x) => x.plugin?.id === pluginId) ?? [];
+  if (!rows.length) return;
+  const sc = rows[0].plugin.scope;
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Uninstall plugin ${esc(pluginId)}?</h2><button class="btn small" data-act="close-modal">Cancel</button></header>
+    <p>This runs <code>claude plugin uninstall ${esc(pluginId)} --scope ${esc(sc)}</code>. Claude Code removes the plugin and its ${rows.length} skill${rows.length === 1 ? '' : 's'} and commands:</p>
+    <p class="muted small">${esc(rows.map((r) => r.name).join(', '))}</p>
+    <p class="muted small">To get it back, install it again with <code>claude plugin install</code>.</p>
+    <div class="modal-actions"><button class="btn danger" data-act="skill-uninstall-go" data-plugin="${esc(pluginId)}">Uninstall</button><button class="btn" data-act="close-modal">Cancel</button></div>`);
 }
 
 // ---------- agent health (Sentry-style, local) ----------
@@ -774,6 +1001,7 @@ $('#sort').addEventListener('change', (e) => {
 });
 $('#stats-btn').addEventListener('click', () => showStats());
 $('#health-btn').addEventListener('click', () => showHealth());
+$('#skills-btn').addEventListener('click', () => showSkills());
 $('#chips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip');
   if (!b) return;
@@ -785,6 +1013,15 @@ $('#chips').addEventListener('click', (e) => {
 $('#list').addEventListener('click', (e) => {
   const li = e.target.closest('.item');
   if (li) select(li.dataset.id);
+});
+$('#detail').addEventListener('change', (e) => {
+  const sel = e.target.closest('select[data-skill-mode]');
+  if (sel) skillChange('/api/skills/mode', { id: sel.dataset.id, tool: sel.dataset.tool, mode: sel.value });
+});
+$('#detail').addEventListener('input', (e) => {
+  if (e.target.id !== 'skill-q') return;
+  state.skillQ = e.target.value;
+  renderSkills(true);
 });
 $('#detail').addEventListener('click', async (e) => {
   const seg = e.target.closest('[data-days]');
@@ -823,6 +1060,32 @@ $('#detail').addEventListener('click', async (e) => {
     case 'discover':
       showDiscover();
       break;
+    case 'skills':
+      showSkills();
+      break;
+    case 'skill-filter':
+      state.skillFilter = b.dataset.f;
+      renderSkills();
+      break;
+    case 'skill-scope':
+      state.skillScope = b.dataset.s;
+      renderSkills();
+      break;
+    case 'skill-mode':
+      skillChange('/api/skills/mode', { id: b.dataset.id, tool: b.dataset.tool, mode: b.dataset.mode });
+      break;
+    case 'skill-folder':
+      skillChange('/api/skills/reveal', { id: b.dataset.id }, 'Opening the folder…');
+      break;
+    case 'skill-plugin':
+      skillChange('/api/skills/plugin', { plugin: b.dataset.plugin, action: b.dataset.action });
+      break;
+    case 'skill-remove':
+      confirmSkillRemove(b.dataset.id);
+      break;
+    case 'skill-uninstall':
+      confirmPluginUninstall(b.dataset.plugin);
+      break;
     case 'open': {
       const r = await api('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, app: b.dataset.app, sessionId: b.dataset.session || undefined }) });
       toast(!r.ok ? 'Could not open' : b.dataset.app === 'terminal' ? (b.dataset.session ? 'Opening a new terminal and resuming…' : 'Opening a new terminal…') : `Opening ${b.dataset.app}…`);
@@ -858,6 +1121,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load(true);
   else if (e.key === 's' && !e.metaKey && !e.ctrlKey) showStats();
   else if (e.key === 'h' && !e.metaKey && !e.ctrlKey) showHealth();
+  else if (e.key === 'k' && !e.metaKey && !e.ctrlKey) showSkills();
   else if (e.key === '?') showMore();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
@@ -1172,6 +1436,12 @@ $('#modal').addEventListener('click', async (e) => {
   switch (b.dataset.act) {
     case 'close-modal':
       return closeModal();
+    case 'skill-remove-go':
+      closeModal();
+      return skillChange('/api/skills/remove', { id: b.dataset.id });
+    case 'skill-uninstall-go':
+      closeModal();
+      return skillChange('/api/skills/plugin', { plugin: b.dataset.plugin, action: 'uninstall' });
     case 'copy':
       return copy(b.dataset.text);
     case 'np-browse': {

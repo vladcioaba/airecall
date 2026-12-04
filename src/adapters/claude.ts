@@ -3,12 +3,15 @@ import type { Contribution, MemoryFile, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
 import {
   HOME, addDaily, clean, dict, eachJsonl, encodeClaudePath, join, num, oneLine, parseFrontmatter, pidAlive, readJson, readText, readdir, redact,
-  safeKey, stat, str, text, toMs,
+  safeKey, skillName, stat, str, text, toMs,
   Activity, ToolTracker, Turns, resultText,
 } from '../util.ts';
 
 const ROOT = join(HOME, '.claude');
 const PROJECTS = join(ROOT, 'projects');
+
+/** Skill descriptions as Claude Code listed them to the agent (covers built-in skills with no file on disk). */
+export const listedSkillDescriptions = new Map<string, string>();
 
 /** Claude Code: transcripts, prompt history, ~/.claude.json registry, memory dirs, live sessions. */
 export async function scanClaude(): Promise<Contribution[]> {
@@ -25,7 +28,14 @@ export async function scanClaude(): Promise<Contribution[]> {
       // subagent transcripts live in <session>/subagents/*.jsonl and bill to the parent session
       const subDir = join(full, f.replace(/\.jsonl$/, ''), 'subagents');
       for (const sf of readdir(subDir)) if (sf.endsWith('.jsonl')) await parseTranscript(join(subDir, sf), s);
+      finishSkills(s);
       Object.assign(s.session, s.tracker.result(), { activeDaily: s.activity.result() });
+      if (s.skills.names.size && s.session.skills) {
+        s.session.skills.offered = s.skills.names.size;
+        s.session.skills.listTokens = Math.round(s.skills.chars / 4);
+        s.session.skills.names = [...s.skills.names];
+      } else if (s.skills.names.size)
+        s.session.skills = { used: {}, offered: s.skills.names.size, listTokens: Math.round(s.skills.chars / 4), names: [...s.skills.names] };
       // cost-state is a snapshot Claude Code writes now and then; once the session (or a subagent)
       // used the API after it, it undercounts, and the token estimate is the better number
       if (s.costStale || !(num(s.session.costUSD) > 0)) delete s.session.costUSD;
@@ -42,7 +52,7 @@ export async function scanClaude(): Promise<Contribution[]> {
     if (!project || !display) return;
     const ts = toMs(h.timestamp) ?? 0;
     const list = history.get(project) ?? [];
-    list.push({ tool: 'claude', text: display, ts });
+    list.push({ tool: 'claude', text: display, ts, sid: validSessionId(h.sessionId) ? h.sessionId : undefined });
     history.set(project, list);
   });
   for (const [p, prompts] of history) {
@@ -164,6 +174,26 @@ interface Parsed {
   costAt?: number;
   /** API usage was recorded after the snapshot */
   costStale?: boolean;
+  /** skills offered in the transcript's skill listings, their size, and /commands you typed */
+  skills: { names: Set<string>; chars: number; typed: Map<string, { n: number; last?: number }>; invoked: Map<string, number | undefined> };
+}
+
+/**
+ * Typed /commands count as skill use only when the session offered a skill by that name
+ * (built-ins like /model are not skills). `/review` also matches a plugin's `plugin:review`.
+ */
+function finishSkills(p: Parsed): void {
+  const { names, typed } = p.skills;
+  for (const [cmd, t] of typed) {
+    let name = names.has(cmd) ? cmd : undefined;
+    if (!name) {
+      const hits = [...names].filter((n) => n.endsWith(':' + cmd));
+      if (hits.length === 1) name = hits[0];
+    }
+    if (name) p.tracker.useSkill(name, t.last, 'you', t.n);
+  }
+  // Claude Code lists what was loaded; count those the calls above missed (once each)
+  for (const [name, ts] of p.skills.invoked) if (!(name in p.tracker.skills)) p.tracker.useSkill(name, ts, 'agent');
 }
 
 /** "API Error: 529 {…overloaded_error…}" → "API 529 overloaded_error" (groups as one issue). */
@@ -199,6 +229,7 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   const activity = parent?.activity ?? new Activity();
   const turns = parent ? undefined : new Turns();
   const p: Pick<Parsed, 'costAt' | 'costStale'> = parent ?? {};
+  const skills: Parsed['skills'] = parent?.skills ?? { names: new Set(), chars: 0, typed: new Map(), invoked: new Map() };
   let lastTs: number | undefined;
 
   await eachJsonl(file, (o) => {
@@ -221,6 +252,31 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
     }
 
     switch (o.type) {
+      case 'attachment': {
+        // the skills Claude Code offered the agent: a full list, then additions (isInitial: false)
+        const a = o.attachment;
+        // skills loaded in this session, re-attached after a compaction (a backstop for the Skill calls)
+        if (a?.type === 'invoked_skills') {
+          for (const x of Array.isArray(a.skills) ? a.skills.slice(0, 200) : []) {
+            const k = skillName(x?.name);
+            if (k && skills.invoked.size < 200 && !skills.invoked.has(k)) skills.invoked.set(k, ts);
+          }
+          break;
+        }
+        if (parent || a?.type !== 'skill_listing') break;
+        for (const n of Array.isArray(a.names) ? a.names.slice(0, 2000) : []) {
+          const k = skillName(n);
+          if (k && skills.names.size < 2000) skills.names.add(k);
+        }
+        if (typeof a.content === 'string') {
+          skills.chars += a.content.length;
+          for (const m of a.content.slice(0, 400_000).matchAll(/^- (\S+?): (.+)$/gm)) {
+            const k = skillName(m[1]);
+            if (k && listedSkillDescriptions.size < 5000) listedSkillDescriptions.set(k, oneLine(redact(m[2]!), 300));
+          }
+        }
+        break;
+      }
       case 'ai-title':
         s.title = text(o.aiTitle) ?? s.title;
         break;
@@ -242,6 +298,16 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         const isToolResult = Array.isArray(c) && c.some((b: any) => b?.type === 'tool_result');
         if (isToolResult) turns?.touch(ts);
         if (typeof txt === 'string' && txt.startsWith('[Request interrupted')) tracker.event({ kind: 'interrupted', text: 'interrupted by you', ts });
+        if (typeof txt === 'string' && txt.startsWith('<command-')) {
+          // a /command you typed: <command-name>/review</command-name> (a skill if the session offered one by that name)
+          const cmd = skillName(/<command-name>([^<]{1,130})<\/command-name>/.exec(txt)?.[1]);
+          if (cmd && (skills.typed.has(cmd) || skills.typed.size < 200)) {
+            const t = skills.typed.get(cmd) ?? { n: 0 };
+            t.n++;
+            if (ts) t.last = ts;
+            skills.typed.set(cmd, t);
+          }
+        }
         if (!isToolResult && !o.isMeta && !o.isCompactSummary) turns?.onPrompt(txt, ts, false); // prompt list comes from history.jsonl
         if (!isToolResult && typeof txt === 'string' && txt) {
           s.userMessages!++;
@@ -305,5 +371,5 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   if (turns) Object.assign(s, turns.result());
   if (parent) return parent;
   if (!cwd) return undefined;
-  return { cwd, session: s, models, seenMsg, tracker, activity, ...p };
+  return { cwd, session: s, models, seenMsg, tracker, activity, skills, ...p };
 }

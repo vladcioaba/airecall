@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentEvent, Commit, ToolStat } from './types.ts';
+import type { AgentEvent, Commit, SessionSkills, SkillUse, ToolStat } from './types.ts';
 
 export const HOME = os.homedir();
 
@@ -347,8 +347,44 @@ export function callDetail(name: string, input: unknown): string | undefined {
   return s ? oneLine(redact(s), 160) : undefined;
 }
 
+/** A skill name as tools write it (`review`, `stripe:test-cards`), without a leading / or $; else undefined. */
+export function skillName(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v.trim().replace(/^[/$]/, '') : '';
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(s) && !BAD_KEYS.has(s) ? s : undefined;
+}
+
+/** Tools that load a skill by name (Claude Code `Skill`, Gemini `activate_skill`, OpenCode `skill`). */
+const SKILL_TOOL = /^(skill|activate_skill|use_skill|load_skill)$/i;
+/** A skill's instructions file: …/skills/<name>/SKILL.md (any OS). */
+const SKILL_PATH = String.raw`skills(?:\\|\/)([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\\|\/)SKILL\.md`;
+/** A file tool whose path IS a SKILL.md (reading it), not one that only mentions it. */
+const SKILL_FILE_ARG = new RegExp(SKILL_PATH + '$', 'i');
+/** A shell command that prints a SKILL.md (cat, head, sed -n …); scripts and edits that only name one don't count. */
+const SKILL_READ_CMD = new RegExp(String.raw`(?:^|[\s;&|(])(?:cat|head|tail|sed|less|more|bat|type|get-content|gc)\b[^\n;&|<>]*?` + SKILL_PATH, 'gi');
+/** File tools that write: a SKILL.md in their input is someone authoring a skill, not using it. */
+const WRITE_TOOL = /write|edit|patch|create|replace|insert|notebook|move|rename|delete/i;
+
+/** Skills whose SKILL.md this call reads: a file tool pointed at one, or a shell command printing one. */
+function skillReads(name: string, input: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!input || typeof input !== 'object') return out;
+  const i = input as Record<string, unknown>;
+  const cmd = typeof i.command === 'string' ? i.command : typeof i.cmd === 'string' ? i.cmd : Array.isArray(i.command) ? i.command.filter((x) => typeof x === 'string').join(' ') : undefined;
+  if (cmd !== undefined) {
+    for (const m of cmd.slice(0, 4000).matchAll(SKILL_READ_CMD)) out.add(m[1]!);
+    return out;
+  }
+  if (WRITE_TOOL.test(name)) return out;
+  for (const v of [i.file_path, i.path, i.filePath, i.absolute_path, i.target_file, i.file]) {
+    const m = typeof v === 'string' ? SKILL_FILE_ARG.exec(v.trim()) : null;
+    if (m) out.add(m[1]!);
+  }
+  return out;
+}
+
 export class ToolTracker {
   stats: Record<string, ToolStat> = dict();
+  skills: Record<string, SkillUse> = dict();
   events: AgentEvent[] = [];
   commits: Commit[] = [];
   maxRepeat?: { tool: string; count: number; ts?: number; detail?: string };
@@ -363,9 +399,18 @@ export class ToolTracker {
     st.calls++;
     const detail = callDetail(name, input);
     let key = name;
+    let raw = '';
     try {
-      key += '\0' + JSON.stringify(input ?? null).slice(0, 4000);
+      raw = JSON.stringify(input ?? null).slice(0, 4000);
+      key += '\0' + raw;
     } catch {}
+    if (SKILL_TOOL.test(name)) {
+      const i = input as any;
+      const n = skillName(i?.skill ?? i?.name ?? i?.skill_name);
+      if (n) this.useSkill(n, ts, 'agent');
+    } else if (raw.includes('SKILL.md')) {
+      for (const n of skillReads(name, input)) this.useSkill(n, ts, 'agent');
+    }
     this.run = key === this.lastKey ? this.run + 1 : 1;
     this.lastKey = key;
     if (this.run >= 3 && this.run > (this.maxRepeat?.count ?? 0)) this.maxRepeat = { tool: name, count: this.run, ts, detail };
@@ -405,8 +450,16 @@ export class ToolTracker {
     if (this.events.length < 300) this.events.push(e);
   }
 
-  result(): { toolStats?: Record<string, ToolStat>; events?: AgentEvent[]; commits?: Commit[]; maxRepeat?: ToolTracker['maxRepeat'] } {
+  useSkill(name: string, ts: number | undefined, by: 'agent' | 'you', n = 1): void {
+    if (!(name in this.skills) && Object.keys(this.skills).length >= 200) return;
+    const u = (this.skills[name] ??= { agent: 0, you: 0 });
+    u[by] += n;
+    if (ts && ts > (u.last ?? 0)) u.last = ts;
+  }
+
+  result(): { toolStats?: Record<string, ToolStat>; events?: AgentEvent[]; commits?: Commit[]; maxRepeat?: ToolTracker['maxRepeat']; skills?: SessionSkills } {
     return {
+      skills: Object.keys(this.skills).length ? { used: this.skills } : undefined,
       toolStats: Object.keys(this.stats).length ? this.stats : undefined,
       events: this.events.length ? this.events : undefined,
       commits: this.commits.length ? this.commits : undefined,
