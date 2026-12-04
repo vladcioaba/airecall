@@ -9,6 +9,11 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
   (last request and reply, recent prompts, plans, memory, links to the full transcripts) and starts the
   next tool asking it to read that file first.
 - **New project** starts any installed tool in any folder.
+- **Move to…** moves a project to another folder: its Claude Code sessions (so `claude --resume` finds
+  them there), its Claude Code memory with the matching MEMORY.md lines, its `~/.claude.json` settings, and,
+  if you want, the folder itself. Also for a session started in the wrong folder: tick just that one.
+  You see a preview first; everything replaced is kept in `~/.airecall/moved/` and **Undo** puts it back.
+  Open sessions are refused. Other tools' sessions stay where they are.
 - **Summarize…** picks a date range and starts an AI tool that reads your history for those days
   (`airecall history`) and writes a report per project. AI agents can query AI Recall the same way
   on their own: see [For AI agents](#for-ai-agents).
@@ -71,6 +76,10 @@ everything it reads as hostile:
 - **Folder / Terminal / VS Code buttons:** macOS uses "reveal in Finder" (`open -R`), and
   application bundles are never opened. On Windows the path is never placed inside a cmd.exe
   command line.
+- **Move to…:** writes only after the preview, and only what you ticked. Each original goes to
+  `~/.airecall/moved/<id>/` before anything changes; on any error the move rolls back. Undo leaves alone
+  anything changed since (a resumed session, new memory). `~/.claude.json` gets a copy of the old
+  folder's entry under the new path; the old entry stays.
 - **Handoff file:** only when you click **Continue in…**, airecall writes `<project>/.airecall/HANDOFF.md`
   and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
   The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
@@ -160,6 +169,9 @@ airecall summarize last-quarter   # start an AI tool that reads that history and
 airecall ask "what broke most often last month?"   # an AI tool answers from your history
 airecall health [--period 30d]    # tools, MCP servers, grouped failures, models/versions, alerts
 airecall skills [--unused|--updates|--deprecated|--removable] [--all]   # your skills: use, on/off, tokens, what to update or remove
+airecall move ~/Work ~/Work/App --sessions <id> --memory <file.md>    # re-home sessions/memory (preview: --dry-run)
+airecall move ~/old ~/new --files     # move the folder itself, with all its sessions and memory
+airecall move --list | --undo <id>    # recent moves; put one back from ~/.airecall/moved/
 airecall check                    # alerts only; exit 1 if any (AIRECALL_BUDGET="day=20,week=100")
 airecall trace <session-id>       # a session's timeline (Claude Code)
 airecall timesheet --period last-week   # active hours per project per day
@@ -176,7 +188,7 @@ Picker details: random free port per run. **Resume here** starts the agent (`cla
 `copilot --resume <id>` or `codex resume <id>`) in the project folder, attached to the terminal you
 ran `airecall` from; when you quit it you're back in your previous folder (or still in the project,
 with the optional shell function). **New window** opens another terminal window in the project and
-resumes the session there, keeping the picker open; on macOS the first use asks permission to control
+resumes the session there (or starts a new one when there is nothing to resume), keeping the picker open; on macOS the first use asks permission to control
 Terminal (or iTerm). **Close** or Ctrl+C cancels; a closed tab stops the picker about 2.5 minutes later.
 `airecall go --print` prints the command instead (e.g. `cd '/path' && claude --resume <id>`).
 

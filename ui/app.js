@@ -224,10 +224,11 @@ function renderDetail() {
         ${state.pick
           ? `<button class="btn primary" data-act="choose" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Close this page and resume the latest session in the terminal you started airecall from (Enter)' : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${latest(p) ? 'Resume here ↵' : 'Open here ↵'}</button>`
           : `<button class="btn primary" data-act="copy-resume" ${p.resume ? '' : 'disabled'} title="cd into folder and resume a Claude session">Copy resume cmd</button>`}
-        <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Open a new terminal window and resume the latest session there' : 'Open a new terminal window in this folder'}">New window</button>
+        <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Open a new terminal window and resume the latest session there' : 'Open a new terminal window here and start a new session'}">New window</button>
         <button class="btn" data-act="handoff" ${p.exists && p.sessions.length ? '' : 'disabled'} title="Write a handoff summary and continue this work in another AI tool">Continue in…</button>
         <button class="btn" data-act="open" data-app="vscode" ${p.exists ? '' : 'disabled'}>VS Code</button>
         <button class="btn" data-act="open" data-app="folder" ${p.exists ? '' : 'disabled'}>Folder</button>
+        <button class="btn" data-act="move" title="Move this project to another folder: its Claude Code sessions and memory, and the folder itself if you want. Shows what will change first; Undo puts it back.">Move to…</button>
       </div>
     </div>
     ${headline ? `<p class="headline">${esc(headline)}</p>` : ''}
@@ -1048,6 +1049,9 @@ $('#detail').addEventListener('click', async (e) => {
     case 'handoff':
       showHandoff(p, b.dataset.session || undefined);
       break;
+    case 'move':
+      showMove(p);
+      break;
     case 'choose':
       choose(p, b.dataset.session || undefined);
       break;
@@ -1088,7 +1092,7 @@ $('#detail').addEventListener('click', async (e) => {
       break;
     case 'open': {
       const r = await api('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, app: b.dataset.app, sessionId: b.dataset.session || undefined }) });
-      toast(!r.ok ? 'Could not open' : b.dataset.app === 'terminal' ? (b.dataset.session ? 'Opening a new terminal and resuming…' : 'Opening a new terminal…') : `Opening ${b.dataset.app}…`);
+      toast(!r.ok ? `Could not open: ${(await errText(r)) || r.status}` : b.dataset.app === 'terminal' ? (b.dataset.session ? 'Opening a new terminal and resuming…' : 'Opening a new terminal and starting a session…') : `Opening ${b.dataset.app}…`);
       break;
     }
     case 'view': {
@@ -1235,6 +1239,112 @@ function showHandoff(p, sessionId) {
       </div>`).join('') || '<p class="muted small">No AI coding CLI found on PATH.</p>'}
     </div>
     ${missingTools(missing, !tools.length)}`);
+}
+
+// ---------- Move to…: a project's Claude Code sessions, memory and (optionally) folder ----------
+function showMove(p) {
+  state.move = { id: p.id, name: p.name, plan: null };
+  const parent = p.path.replace(/[\\/][^\\/]+[\\/]?$/, '') + (state.platform === 'win32' ? '\\' : '/');
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Move ${esc(p.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="muted small">Now in <code>${esc(p.display ?? p.path)}</code>${p.exists ? '' : ' (that folder is gone: if you moved it yourself, pick where it is now)'}. Claude Code files its sessions and memory by folder, so they need to move with the project. You see what will change before anything does, and Undo puts it back.</p>
+    <label class="field">New folder
+      <div class="row"><input id="mv-to" type="text" value="${esc(p.exists ? parent : '')}" placeholder="${state.platform === 'win32' ? 'C:\\Users\\you\\code\\project' : '/Users/you/code/project'}" autocomplete="off" spellcheck="false"><button class="btn" data-act="np-browse" data-target="#mv-to">Choose…</button><button class="btn" data-act="mv-plan">Preview</button></div>
+    </label>
+    <div id="mv-plan"></div>`);
+  const i = $('#mv-to');
+  i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); movePlan(); } });
+  i.focus();
+  i.setSelectionRange(i.value.length, i.value.length);
+}
+
+async function movePlan() {
+  const to = $('#mv-to')?.value.trim();
+  if (!to) return toast('Type or choose the new folder');
+  $('#mv-plan').innerHTML = '<p class="muted small">Checking…</p>';
+  const r = await api('/api/move/plan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: state.move.id, to }) }).catch(() => null);
+  if (!r?.ok) return ($('#mv-plan').innerHTML = `<p class="bad-text small">${esc(r ? (await errText(r)) || r.status : 'AI Recall is not running')}</p>`);
+  const d = await r.json();
+  state.move.plan = d.plan;
+  renderMovePlan(d.plan, d.recent ?? []);
+}
+
+function renderMovePlan(pl, recent) {
+  const whole = pl.canMoveFolder || pl.alreadyMoved; // the project itself moves: take everything by default
+  const when = (s) => (s.end || s.start ? new Date(s.end ?? s.start).toLocaleDateString() : '');
+  const sessions = pl.sessions.map((s) => `
+    <label class="mv-row"><input type="checkbox" class="mv-s" value="${esc(s.id)}" ${whole && !s.live ? 'checked' : ''} ${s.live ? 'disabled' : ''}>
+      <span><b>${esc(s.title ?? s.id)}</b> <span class="muted small">${esc(when(s))}</span>${s.live ? ' <span class="tag t-remove" title="Running, or written to in the last two minutes">open: close it first</span>' : ''}
+      ${s.lastPrompt ? `<span class="s-sub">${esc(trunc(s.lastPrompt, 140))}</span>` : ''}</span></label>`).join('');
+  const memory = pl.memory.map((m) => `
+    <label class="mv-row"><input type="checkbox" class="mv-m" value="${esc(m.name)}" ${whole && !m.conflict ? 'checked' : ''} ${m.conflict ? 'disabled' : ''}>
+      <span><b class="mono">${esc(m.name)}</b>${m.conflict ? ' <span class="tag t-remove">the new folder has one by that name</span>' : ''}${m.pointer ? `<span class="s-sub">${esc(trunc(m.pointer.replace(/^[-*]\s*/, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'), 140))}</span>` : ''}</span></label>`).join('');
+  const all = (cls, n) => (n > 1 ? ` <button class="btn small" data-act="mv-all" data-cls="${cls}">All / none</button>` : '');
+  $('#mv-plan').innerHTML = `
+    ${pl.problems.map((x) => `<p class="bad-text small">${esc(x)}</p>`).join('')}
+    ${pl.problems.length ? '' : `
+    <div class="mv-sec">
+      <label class="mv-row"><input type="checkbox" id="mv-folder" ${pl.canMoveFolder ? 'checked' : 'disabled'}><span><b>${pl.alreadyMoved ? 'The folder is already there' : 'Also move the folder and its files'}</b><span class="s-sub">${esc(pl.folderNote)}</span></span></label>
+    </div>
+    <h3 class="section-title">Claude Code sessions <span class="muted">${pl.sessions.length}</span>${all('mv-s', pl.sessions.length)}</h3>
+    <div class="mv-sec">${sessions || '<p class="muted small">No Claude Code session transcripts here.</p>'}</div>
+    ${pl.sessions.length ? `<p class="muted small">Each one moves to the new folder's list in Claude Code, so <code>claude --resume</code> finds it there. Its working folder is updated${whole ? ', including paths inside the project' : ''}.</p>` : ''}
+    <h3 class="section-title">Claude Code memory <span class="muted">${pl.memory.length}</span>${all('mv-m', pl.memory.length)}</h3>
+    <div class="mv-sec">${memory || '<p class="muted small">No memory files.</p>'}</div>
+    ${pl.memory.length ? '<p class="muted small">Ticked files move with their line in MEMORY.md.</p>' : ''}
+    <ul class="mv-notes small">
+      ${pl.claudeConfig && whole ? "<li>Its Claude Code settings in <code>~/.claude.json</code> (trust, allowed tools, MCP servers) are copied to the new path.</li>" : ''}
+      ${pl.notMoved.map((x) => `<li class="muted">${esc(x)}</li>`).join('')}
+      <li class="muted">Everything it replaces is kept in <code>~/.airecall/moved/</code> first. Nothing is deleted.</li>
+    </ul>
+    <div class="modal-actions"><span id="mv-count" class="muted small"></span><button class="btn primary" data-act="mv-go">Move</button></div>`}
+    ${recent.length ? `<h3 class="section-title">Recent moves</h3>${recent.map((m) => `<div class="mv-row"><span>${esc(new Date(m.at).toLocaleString())}: ${esc(m.fromShown ?? m.from)} → ${esc(m.toShown ?? m.to)} <span class="muted small">(${m.sessions} session${m.sessions === 1 ? '' : 's'}, ${m.memory} memory${m.folder ? ', folder' : ''})</span></span>${m.undone ? '<span class="muted small">undone</span>' : `<button class="btn small" data-act="mv-undo" data-id="${esc(m.id)}">Undo</button>`}</div>`).join('')}` : ''}`;
+  moveCount();
+}
+
+function moveCount() {
+  const c = $('#mv-count');
+  if (!c) return;
+  const s = document.querySelectorAll('.mv-s:checked').length, m = document.querySelectorAll('.mv-m:checked').length, f = $('#mv-folder')?.checked;
+  const parts = [f && 'the folder', s && `${s} session${s === 1 ? '' : 's'}`, m && `${m} memory file${m === 1 ? '' : 's'}`].filter(Boolean);
+  c.textContent = parts.length ? `Moves ${parts.join(', ')}` : 'Nothing selected';
+  $('[data-act="mv-go"]').disabled = !parts.length;
+}
+
+async function moveGo(b) {
+  const pl = state.move?.plan;
+  if (!pl) return;
+  const body = { id: state.move.id, to: pl.to, folder: !!$('#mv-folder')?.checked, sessions: [...document.querySelectorAll('.mv-s:checked')].map((x) => x.value), memory: [...document.querySelectorAll('.mv-m:checked')].map((x) => x.value) };
+  b.disabled = true;
+  b.textContent = 'Moving…';
+  const r = await api('/api/move', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+  if (!r?.ok) {
+    b.disabled = false;
+    b.textContent = 'Move';
+    return toast(r ? `Not moved: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  const d = await r.json();
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Moved ${esc(state.move.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p>${esc([d.folder && 'The folder', d.sessions && `${d.sessions} session${d.sessions === 1 ? '' : 's'}`, d.memory && `${d.memory} memory file${d.memory === 1 ? '' : 's'}`].filter(Boolean).join(', '))} now in <code>${esc(d.toShown ?? d.to)}</code>.</p>
+    <p class="muted small">The originals are in <code>${esc(d.backup)}</code>. Undo puts everything back, except a session you have used since.</p>
+    <div class="modal-actions"><button class="btn" data-act="mv-undo" data-id="${esc(d.id)}">Undo</button><button class="btn primary" data-act="close-modal">Done</button></div>`);
+  await load(true);
+  if (d.projectId) select(d.projectId);
+}
+
+async function moveUndo(id, b) {
+  if (b) { b.disabled = true; b.textContent = 'Undoing…'; }
+  const r = await api('/api/move/undo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null);
+  if (!r?.ok) {
+    if (b) { b.disabled = false; b.textContent = 'Undo'; }
+    return toast(r ? `Could not undo: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  const d = await r.json();
+  closeModal();
+  toast(d.skipped?.length ? `Undone, except: ${d.skipped.join('; ')}` : 'Move undone: everything is back where it was');
+  await load(true);
+  if (d.projectId) select(d.projectId);
 }
 
 // ---------- Summarize: an AI tool reads `airecall history` for a date range ----------
@@ -1424,6 +1534,12 @@ $('#new-btn').addEventListener('click', showNewProject);
 $('#more-btn').addEventListener('click', showMore);
 $('#summary-btn').addEventListener('click', showSummary);
 $('#modal').addEventListener('change', (e) => {
+  if (e.target.matches('#mv-folder')) {
+    // moving the folder takes everything with it
+    if (e.target.checked) document.querySelectorAll('.mv-s:not(:disabled), .mv-m:not(:disabled)').forEach((x) => (x.checked = true));
+    return moveCount();
+  }
+  if (e.target.matches('.mv-s, .mv-m')) return moveCount();
   if (e.target.matches('#sum-from, #sum-to')) {
     document.querySelectorAll('[data-act="sum-preset"]').forEach((c) => c.setAttribute('aria-pressed', 'false'));
     loadSummary();
@@ -1436,6 +1552,18 @@ $('#modal').addEventListener('click', async (e) => {
   switch (b.dataset.act) {
     case 'close-modal':
       return closeModal();
+    case 'mv-plan':
+      return movePlan();
+    case 'mv-go':
+      return moveGo(b);
+    case 'mv-undo':
+      return moveUndo(b.dataset.id, b);
+    case 'mv-all': {
+      const boxes = [...document.querySelectorAll(`.${b.dataset.cls}:not(:disabled)`)];
+      const on = !boxes.every((x) => x.checked);
+      boxes.forEach((x) => (x.checked = on));
+      return moveCount();
+    }
     case 'skill-remove-go':
       closeModal();
       return skillChange('/api/skills/remove', { id: b.dataset.id });
@@ -1455,7 +1583,7 @@ $('#modal').addEventListener('click', async (e) => {
       if (!r) return pickerGone();
       if (!r.ok) return toast(`Folder dialog failed: ${(await errText(r)) || r.status}. Type or paste the path`);
       const d = await r.json();
-      if (d.path) { $('#np-path').value = d.path; $('#toast').classList.remove('show'); }
+      if (d.path) { $(b.dataset.target || '#np-path').value = d.path; $('#toast').classList.remove('show'); if (b.dataset.target === '#mv-to') movePlan(); }
       else if (d.unsupported) toast('No folder dialog on this system: type or paste the path');
       else toast('No folder chosen');
       return;

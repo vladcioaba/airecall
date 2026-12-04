@@ -122,6 +122,8 @@ function helpText(): string {
     sec('Health & cost', [
       ['airecall health [filter] [range] [--json]', 'tools, MCP servers, grouped failures, models, alerts'],
       ['airecall skills [words] [--unused|--updates|--deprecated|--removable] [--all] [--json]', 'your skills: use, on/off, context cost, updates, what to remove (--all: project skills too)'],
+      ['airecall move <from> <to> [--sessions id,…|all] [--memory file,…|all] [--files] [--dry-run]', "move a project's Claude Code sessions and memory (--files: the folder too); backed up first"],
+      ['airecall move --list | --undo <id>', 'recent moves; put one back'],
       ['airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]', 'alerts only; exit 1 if any (cron, status line)'],
       ['airecall trace <session-id> [--limit N] [--json]', "a session's model and tool calls: time, cost, failures"],
       ['airecall stats [filter] [--days N] [--json]', 'tokens and cost by tool, model, project, day'],
@@ -225,7 +227,7 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
 async function main(argv: string[]): Promise<void> {
   const [cmd = 'go', ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith('--')));
-  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month'];
+  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month', '--sessions', '--memory', '--undo'];
   const args = rest.filter((a, i) => !a.startsWith('--') && !VALUED.includes(rest[i - 1]!));
   const opt = (name: string) => {
     const i = rest.indexOf(name);
@@ -490,6 +492,54 @@ async function main(argv: string[]): Promise<void> {
       if (['powershell', 'pwsh', 'ps'].includes(shell)) process.stdout.write(POWERSHELL_FUNCTION);
       else if (['zsh', 'bash', 'sh'].includes(shell)) process.stdout.write(SHELL_FUNCTION);
       else return fail(`unsupported shell "${shell}" — use zsh, bash or powershell`);
+      return;
+    }
+    case 'move': {
+      const mv = await import('./move.ts');
+      if (flags.has('--list')) {
+        const list = mv.listMoves();
+        if (!list.length) return void process.stdout.write(dim('No moves yet.\n'));
+        for (const m of list) process.stdout.write(`${m.id}  ${tildify(m.from)} → ${tildify(m.to)}  ${dim(`${m.sessions} sessions, ${m.memory} memory${m.folder ? ', folder' : ''}${m.undone ? ', undone' : ''}`)}\n`);
+        return;
+      }
+      const undo = opt('--undo');
+      if (undo !== undefined) {
+        try {
+          const r = mv.undoMove(undo);
+          process.stdout.write(`Undone: ${tildify(r.record.to)} → ${tildify(r.record.from)}\n`);
+          for (const s of r.skipped) process.stdout.write(dim(`  left as is: ${s}\n`));
+          return;
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+      }
+      if (args.length !== 2) return fail('usage: airecall move <from> <to> [--sessions id,…|all] [--memory file,…|all] [--files] [--dry-run]');
+      const from = mv.resolveTarget(args[0]), to = mv.resolveTarget(args[1]);
+      if (!from || !to) return fail('give full folder paths (or ~/…)');
+      const scan = await scanAll();
+      const p = scan.projects.find((x) => x.path === from);
+      if (!p) return fail(`AI Recall knows no project at ${tildify(from)}`);
+      const plan = mv.planMove(scan.projects, p, to);
+      const w = (s: string) => process.stdout.write(s + '\n');
+      w(`${bold('Move')} ${tildify(from)} → ${tildify(to)}`);
+      for (const x of plan.problems) w(red(`  ✗ ${x}`));
+      w(`  folder: ${plan.folderNote}`);
+      for (const s of plan.sessions) w(`  session ${s.id}  ${oneLine(s.title ?? '', 60)}${s.live ? red('  (open: close it first)') : ''}`);
+      for (const m of plan.memory) w(`  memory  ${m.name}${m.conflict ? red('  (the new folder has one by that name)') : ''}`);
+      for (const x of plan.notMoved) w(dim(`  · ${x}`));
+      if (plan.problems.length) return process.exit(1);
+      const whole = flags.has('--files') || plan.alreadyMoved;
+      const list = (v: string | undefined, all: string[]) => (v === undefined ? (whole ? all : []) : v === 'all' ? all : v.split(',').map((x) => x.trim()).filter(Boolean));
+      const sessions = list(opt('--sessions'), plan.sessions.filter((s) => !s.live).map((s) => s.id));
+      const memory = list(opt('--memory'), plan.memory.filter((m) => !m.conflict).map((m) => m.name));
+      if (!flags.has('--files') && !sessions.length && !memory.length) return fail('nothing to move: add --files, or pick --sessions and --memory (ids above, or "all")');
+      if (flags.has('--dry-run')) return void w(dim(`\ndry run: would move ${[flags.has('--files') && 'the folder', `${sessions.length} sessions`, `${memory.length} memory files`].filter(Boolean).join(', ')}`));
+      try {
+        const r = mv.runMove(scan.projects, p, to, { sessions, memory, folder: flags.has('--files') });
+        w(green(`\nMoved ${[r.folder && 'the folder', `${r.sessions} sessions`, `${r.memory} memory files`].filter(Boolean).join(', ')}.`) + dim(` Backup: ${r.backup}. Undo: airecall move --undo ${r.id}`));
+      } catch (e) {
+        return fail((e as Error).message);
+      }
       return;
     }
     case 'forget': {

@@ -208,7 +208,7 @@ export const STORE_FILE = FILE;
 
 /** ~/.airecall/summaries (or /asks): where `airecall summarize` / `ask` run the agent and it saves its
  *  report. Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
-export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' = 'summaries'): string | undefined {
+export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' | 'moved' = 'summaries'): string | undefined {
   try {
     if (!safeDir(true)) return undefined;
     const dir = path.join(DIR, name);

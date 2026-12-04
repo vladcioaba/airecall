@@ -417,3 +417,15 @@ table.skills td:first-child { min-width: 240px; }
 .thin-note { padding: 12px 14px; margin: 0 0 12px; border-color: var(--warn); line-height: 1.5; font-size: 13px; }
 .thin-note .btn { margin-left: 4px; }
 .tag.t-on { color: var(--ok); border-color: var(--ok); margin-top: 3px; display: inline-block; }
+.mv-row { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px dashed var(--line); cursor: pointer; }
+.mv-row:last-child { border-bottom: 0; }
+.mv-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.mv-row > span > .s-sub { overflow-wrap: anywhere; }
+.mv-row input { margin-top: 3px; flex: none; }
+.mv-row .btn { flex: none; }
+.mv-sec { max-height: 260px; overflow: auto; }
+.mv-notes { padding-left: 18px; margin: 10px 0; }
+.mv-notes li { margin: 3px 0; }
+#mv-count { margin-right: auto; }
+.modal-card .field .row { flex-wrap: wrap; }
+.modal-card .field .row input { flex: 1 1 220px; min-width: 0; }

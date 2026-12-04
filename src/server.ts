@@ -16,6 +16,7 @@ import { writeInto } from './handoff.ts';
 import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
+import { listMoves, planMove, resolveTarget, runMove, undoMove } from './move.ts';
 import { pluginCommand, removeSkill, setSkillMode, skillInventory, skillPath, type SkillMode } from './skills.ts';
 import { bestCost, computeStats, sessionCost } from './stats.ts';
 import type { Project, Tool } from './types.ts';
@@ -300,6 +301,47 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (text === undefined) throw new HttpError(404, 'not allowed');
         return send(res, 200, text, 'text/plain; charset=utf-8');
       }
+      case 'POST /api/move/plan': {
+        // what moving a project would do; writes nothing
+        const body = await readJsonBody(req);
+        const scan = await getScan(true);
+        const p = scan.projects.find((x) => x.id === body.id);
+        if (!p) throw new HttpError(404, 'unknown project');
+        const to = resolveTarget(body.to);
+        if (!to) throw new HttpError(400, 'Type the full path of the new folder.');
+        return json(res, { plan: planMove(scan.projects, p, to), recent: listMoves(10).filter((m) => m.from === p.path || m.to === p.path).slice(0, 3) });
+      }
+      case 'POST /api/move': {
+        const body = await readJsonBody(req);
+        const ids = (v: unknown) => (Array.isArray(v) && v.length <= 1000 && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
+        const sessions = ids(body.sessions), memory = ids(body.memory);
+        if (!sessions || !memory || typeof body.folder !== 'boolean') throw new HttpError(400, 'bad request');
+        const scan = await getScan(true);
+        const p = scan.projects.find((x) => x.id === body.id);
+        if (!p) throw new HttpError(404, 'unknown project');
+        const to = resolveTarget(body.to);
+        if (!to) throw new HttpError(400, 'Type the full path of the new folder.');
+        let r;
+        try {
+          r = runMove(scan.projects, p, to, { sessions, memory, folder: body.folder });
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const after = await getScan(true);
+        return json(res, { ...r, projectId: after.projects.find((x) => x.path === to)?.id });
+      }
+      case 'POST /api/move/undo': {
+        const body = await readJsonBody(req);
+        if (typeof body.id !== 'string') throw new HttpError(400, 'bad request');
+        let r;
+        try {
+          r = undoMove(body.id);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const after = await getScan(true);
+        return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.record.from)?.id });
+      }
       case 'POST /api/open': {
         const body = await readJsonBody(req);
         const scan = await getScan();
@@ -314,7 +356,9 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
             s = p.sessions.find((x) => x.id === body.sessionId);
             if (!s || s.archived || !validSessionId(s.id)) throw new HttpError(400, 'bad session');
           }
-          openTerminal(p.path, resumeArgv(s?.tool, s?.id));
+          // nothing to resume: start a fresh session of the project's tool (its first one that is installed)
+          const fresh = s ? undefined : [...p.tools, ...p.sessions.map((x) => x.tool)].find((t) => TOOLS[t]?.start && onPath(TOOLS[t]!.start![0]!));
+          openTerminal(p.path, s ? resumeArgv(s.tool, s.id) : fresh ? startArgv(fresh) : undefined);
         } else openWith(body.app, p.path);
         return json(res, { ok: true });
       }
