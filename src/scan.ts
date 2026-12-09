@@ -5,6 +5,7 @@ import { scanClaude } from './adapters/claude.ts';
 import { scanCodex } from './adapters/codex.ts';
 import { scanCopilotCli } from './adapters/copilot.ts';
 import { scanGemini } from './adapters/gemini.ts';
+import { scanAntigravity } from './adapters/antigravity.ts';
 import { scanOpencode } from './adapters/opencode.ts';
 import { scanQwen } from './adapters/qwen.ts';
 import { scanKimi } from './adapters/kimi.ts';
@@ -50,6 +51,7 @@ export async function scanAll(): Promise<ScanResult> {
     ['vscode-copilot', scanVscode],
     ['codex', scanCodex],
     ['gemini', scanGemini],
+    ['antigravity', scanAntigravity],
     ['opencode', scanOpencode],
     ['qwen', scanQwen],
     ['kimi', scanKimi],

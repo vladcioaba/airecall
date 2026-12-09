@@ -35,6 +35,11 @@
       "start": ["gemini"], "resume": ["gemini", "--resume", "{id}"], "continue": ["gemini", "--resume"], "prompt": ["gemini", "-i", "{prompt}"],
       "skills": {"user": ["~/.gemini/skills", "~/.agents/skills"], "project": [".gemini/skills", ".agents/skills"], "off": {"type": "list", "key": "skills.disabled", "user": "~/.gemini/settings.json", "project": ".gemini/settings.json"}}
     },
+    "antigravity": {
+      "label": "Antigravity CLI", "short": "Antigravity", "maker": "Google", "badge": "AG", "ansi": 169, "color": "#c2478f",
+      "home": "https://antigravity.google",
+      "start": ["agy"], "resume": ["agy", "--conversation", "{id}"], "continue": ["agy", "--continue"], "prompt": ["agy", "-i", "{prompt}"]
+    },
     "opencode": {
       "label": "OpenCode", "short": "OpenCode", "maker": "Anomaly (SST)", "badge": "OC", "ansi": 250, "color": "#8a8f98",
       "home": "https://opencode.ai",

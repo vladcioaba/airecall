@@ -2,8 +2,8 @@
 
 `airecall` finds every folder you used an AI coding tool in, even when you forgot the path, and shows
 its sessions, memory, last replies, tokens and cost. One project can hold sessions from many tools: Claude
-Code, GitHub Copilot (CLI and VS Code), Codex, Gemini CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline,
-Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, resuming the session.
+Code, GitHub Copilot (CLI and VS Code), Codex, Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code,
+Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, resuming the session.
 
 - **Continue in…** hands a project from one tool to another: AI Recall writes `.airecall/HANDOFF.md`
   (last request and reply, recent prompts, plans, memory, links to the full transcripts) and starts the
@@ -281,6 +281,7 @@ CLI, Codex and Gemini CLI give calls and failures; the others give counts.
 | VS Code family | `…/User/workspaceStorage/*/chatSessions` | Copilot Chat sessions (Code, Insiders, Cursor, Windsurf, VSCodium) |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | sessions (format not yet verified) |
 | Gemini CLI | `~/.gemini/projects.json`, `~/.gemini/tmp/<project>/chats/session-*.jsonl` | sessions: summary, prompts, last reply, tokens, models, tools (format taken from Gemini CLI's source; Gemini tokens are counted but not priced) |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/conversation_summaries.db`, `history.jsonl` | conversations: title, folder, times, your prompts (read-only SQLite; the conversation files themselves are not read yet, so no tokens or replies). Resume: `agy --conversation <id>` |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite: `session_v2`, `session_message`) | sessions: title, folder, tokens, cost, model, last prompt/reply |
 | Qwen Code | `~/.qwen/projects/*/chats/<id>.jsonl` | sessions: title, prompts, last reply, tokens, models, tools |
 | Kimi Code | `~/.kimi-code/session_index.jsonl`, `sessions/*/*/state.json`, `agents/main/wire.jsonl` | sessions: title, prompts, last reply (no tokens yet) |
