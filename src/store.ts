@@ -255,6 +255,28 @@ export function setAlias(from: string, to: string | undefined, expect?: string):
   return true;
 }
 
+// Settings (~/.airecall/settings.json): choices made in the page, e.g. which terminal opens.
+const SETTINGS = path.join(DIR, 'settings.json');
+export interface Settings {
+  terminal?: string;
+}
+
+export function loadSettings(): Settings {
+  try {
+    if (!safeDir(false) || !fs.lstatSync(SETTINGS).isFile()) return {};
+    const d = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'));
+    return { terminal: typeof d?.terminal === 'string' && /^[a-z]{1,20}$/.test(d.terminal) ? d.terminal : undefined };
+  } catch {
+    return {};
+  }
+}
+
+export function saveSettings(change: Settings): Settings {
+  const next = { ...loadSettings(), ...change };
+  writePrivate(SETTINGS, JSON.stringify(next, null, 1));
+  return next;
+}
+
 /** Remove the whole index file. */
 export function purge(): boolean {
   try {

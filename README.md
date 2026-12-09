@@ -84,9 +84,10 @@ everything it reads as hostile:
   PEM blocks, URL credentials, bearer tokens, `password=`...). Symlinked instruction or memory
   files are never read. Agent config JSON (`.mcp.json`, `settings*.json`) is shown with its
   values masked. Map keys are safe against prototype pollution.
-- **Folder / Terminal / VS Code buttons:** macOS uses "reveal in Finder" (`open -R`), and
-  application bundles are never opened. On Windows the path is never placed inside a cmd.exe
-  command line.
+- **Open ▾ (Folder, Terminal in Folder, VS Code) and new windows:** macOS uses "reveal in Finder"
+  (`open -R`), and application bundles are never opened. Terminal and iTerm2 get the command as an
+  osascript argument; Ghostty, WezTerm, kitty and Alacritty get it as separate `open --args` words, run by
+  your login shell. On Windows the path is never placed inside a cmd.exe command line.
 - **Move to…:** writes only after the preview, and only what you ticked. Each original goes to
   `~/.airecall/moved/<id>/` before anything changes; on any error the move rolls back. Undo leaves alone
   anything changed since (a resumed session, new memory). `~/.claude.json` gets a copy of the old
@@ -209,9 +210,16 @@ airecall purge                    # delete airecall's index
 Picker details: random free port per run. **Resume here** starts the agent (`claude --resume <id>`,
 `copilot --resume <id>` or `codex resume <id>`) in the project folder, attached to the terminal you
 ran `airecall` from; when you quit it you're back in your previous folder (or still in the project,
-with the optional shell function). **New window** opens another terminal window in the project and
-resumes the session there (or starts a new one when there is nothing to resume), keeping the picker open; on macOS the first use asks permission to control
-Terminal (or iTerm). **Close** or Ctrl+C cancels; a closed tab stops the picker about 2.5 minutes later.
+with the optional shell function). **Resume in new window** opens another terminal window in the project
+and resumes the session there (**Start in new window** when there is nothing to resume), keeping the
+picker open. **Open ▾** has Open Folder, Open Terminal in Folder (a plain shell) and Open in VS Code;
+**⋯** has Move to… and Clean up….
+
+New windows open in the terminal you started AI Recall from (Terminal, iTerm2, Ghostty, WezTerm, kitty,
+Alacritty or Warp), else Terminal; on Windows, Windows Terminal, else PowerShell; on Linux `$TERMINAL`,
+else `x-terminal-emulator`. More → Terminal picks another installed one. Warp can't be told to run a
+command, so it opens in the folder with the command on your clipboard. On macOS the first resume asks
+permission to control Terminal (or iTerm2). **Close** or Ctrl+C cancels; a closed tab stops the picker about 2.5 minutes later.
 `airecall go --print` prints the command instead (e.g. `cd '/path' && claude --resume <id>`).
 
 ## For AI agents

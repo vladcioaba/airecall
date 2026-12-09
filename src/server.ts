@@ -5,11 +5,12 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
+import { resumeArgv, resumeCommand, validPath, validSessionId } from './resume.ts';
 import { buildHandoff, writeHandoff } from './handoff.ts';
-import { HANDOFF_PROMPT, TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
+import { HANDOFF_PROMPT, TOOLS, isTool, onPath, startArgv } from './tools.ts';
 import { ASK_PROMPT, buildHistory, corpusInRange, historyMarkdown, makeRange, questionFile, summaryPrompt } from './history.ts';
-import { summariesDir } from './store.ts';
+import { loadSettings, saveSettings, summariesDir } from './store.ts';
+import { openTerminal, pickTerminal, terminalApps } from './terminal.ts';
 import { computeHealth, parseBudgets } from './health.ts';
 import { buildTrace, canTrace } from './trace.ts';
 import { writeInto } from './handoff.ts';
@@ -162,7 +163,13 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
     const route = `${req.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/config':
-        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi() });
+        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal });
+      case 'POST /api/settings': {
+        const body = await readJsonBody(req);
+        if (body.terminal !== undefined && body.terminal !== null && !terminalApps().some((t) => t.id === body.terminal && t.installed)) throw new HttpError(400, 'unknown terminal');
+        const next = saveSettings({ terminal: body.terminal ?? undefined });
+        return json(res, { terminal: pickTerminal(next.terminal), terminalSet: next.terminal });
+      }
       case 'POST /api/ping':
         return json(res, { ok: true });
       case 'POST /api/choose': {
@@ -243,8 +250,8 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (!argv) throw new HttpError(400, 'cannot build that command');
         const prompted = !prompt || !!TOOLS[body.tool]!.prompt;
         if (body.where === 'window') {
-          openTerminal(dir, argv);
-          return json(res, { ok: true, prompted, prompt });
+          const opened = openTerminal(dir, argv, loadSettings().terminal);
+          return json(res, { ok: true, prompted, prompt, ...opened });
         }
         done = true;
         json(res, { ok: true, prompted, prompt });
@@ -395,7 +402,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         const scan = await getScan();
         const p = scan.projects.find((x) => x.id === body.id);
         if (!p || !p.exists) throw new HttpError(404, 'unknown project');
-        if (!['folder', 'terminal', 'vscode'].includes(body.app)) throw new HttpError(400, 'bad app');
+        if (!['folder', 'terminal', 'shell', 'vscode'].includes(body.app)) throw new HttpError(400, 'bad app');
         if (isBundle(p.path)) throw new HttpError(400, 'refusing to open an application bundle');
         if (body.app === 'terminal') {
           // "New window": a new terminal in the project, resuming the given session if any
@@ -406,8 +413,11 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           }
           // nothing to resume: start a fresh session of the project's tool (its first one that is installed)
           const fresh = s ? undefined : [...p.tools, ...p.sessions.map((x) => x.tool)].find((t) => TOOLS[t]?.start && onPath(TOOLS[t]!.start![0]!));
-          openTerminal(p.path, s ? resumeArgv(s.tool, s.id) : fresh ? startArgv(fresh) : undefined);
-        } else openWith(body.app, p.path);
+          return json(res, { ok: true, ...openTerminal(p.path, s ? resumeArgv(s.tool, s.id) : fresh ? startArgv(fresh) : undefined, loadSettings().terminal) });
+        }
+        // "Open Terminal in Folder": a plain shell, nothing started
+        if (body.app === 'shell') return json(res, { ok: true, ...openTerminal(p.path, undefined, loadSettings().terminal) });
+        openWith(body.app, p.path);
         return json(res, { ok: true });
       }
     }
@@ -532,13 +542,6 @@ function isBundle(p: string): boolean {
   }
 }
 
-/**
- * New terminal window in `target`, running the agent's resume command when given.
- * macOS: the command goes to Terminal/iTerm as an osascript *argument* (no AppleScript string
- * building); it is resumeCommand()'s POSIX-quoted `cd '<dir>' && claude --resume <id>`.
- * Windows/Linux: the path only travels as cwd; the command is fixed words + a validated id.
- * Without a session (or if scripting is refused) it opens a plain shell in the folder.
- */
 /** Tool catalog for the web page: what each tool is, whether it's installed, how to get it. */
 function catalogForUi() {
   return Object.values(TOOLS).map((t) => ({
@@ -574,36 +577,6 @@ function pickFolder(): Promise<string | undefined> {
   return run('zenity', ['--file-selection', '--directory', '--title=Choose a project folder']).then((r) => (r === undefined ? run('kdialog', ['--getexistingdirectory']) : r));
 }
 
-function openTerminal(target: string, argv?: string[]): void {
-  const quiet = () => {};
-  if (process.platform === 'darwin') {
-    const plain = () => void execFile('open', ['-a', 'Terminal', target], quiet);
-    if (!argv || !validPath(target, 'darwin')) return plain();
-    const cmd = `cd ${shq(target)} && ${argv.map((a) => (/^[A-Za-z0-9._/:@-]+$/.test(a) ? a : shq(a))).join(' ')}`;
-    const iterm = process.env.TERM_PROGRAM === 'iTerm.app';
-    const script = iterm
-      ? ['on run argv', 'tell application "iTerm"', 'activate', 'set w to (create window with default profile)', 'tell current session of w to write text (item 1 of argv)', 'end tell', 'end run']
-      : ['on run argv', 'tell application "Terminal"', 'activate', 'do script (item 1 of argv)', 'end tell', 'end run'];
-    // first use asks macOS for permission to control the terminal app; if refused, open a plain one
-    execFile('osascript', [...script.flatMap((l) => ['-e', l]), cmd], (err) => err && plain());
-    return;
-  }
-  if (process.platform === 'win32') {
-    const line = argv && windowsLine(argv, "'"); // catalog words + validated id/prompt only
-    const run = line ? ['powershell', '-NoExit', '-Command', line] : [];
-    const ps = () =>
-      spawn('cmd', ['/c', 'start', '""', 'powershell', '-NoExit', ...(line ? ['-Command', `"${line}"`] : [])], { cwd: target, detached: true, stdio: 'ignore', windowsVerbatimArguments: true })
-        .on('error', quiet)
-        .unref();
-    // Windows Terminal: `-d .` = its own cwd, so the path never enters wt's command line
-    // (wt splits on `;`, which is legal in folder names)
-    const wt = spawn('wt', ['-d', '.', ...run], { cwd: target, detached: true, stdio: 'ignore' });
-    wt.on('error', ps); // wt.exe not installed
-    wt.unref();
-    return;
-  }
-  spawn('x-terminal-emulator', argv ? ['-e', ...argv] : [], { cwd: target, detached: true, stdio: 'ignore' }).on('error', quiet).unref();
-}
 
 function openWith(app: string, target: string): void {
   const mac = process.platform === 'darwin';

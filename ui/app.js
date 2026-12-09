@@ -59,7 +59,7 @@ async function load(refresh = false) {
   $('#refresh').classList.add('spin');
   try {
     // a rescan also re-checks which AI CLIs are installed (PATH is read on each /api/config)
-    if (refresh) await api('/api/config').then((r) => r.json()).then((c) => Array.isArray(c.tools) && applyCatalog(c.tools)).catch(() => {});
+    if (refresh) await api('/api/config').then((r) => r.json()).then((c) => { if (Array.isArray(c.tools)) applyCatalog(c.tools); applyTerminal(c); }).catch(() => {});
     const r = await api('/api/projects' + (refresh ? '?refresh=1' : ''));
     const data = await r.json();
     state.projects = data.projects;
@@ -225,14 +225,26 @@ function renderDetail() {
         <button class="btn primary" data-act="recover" title="The folder is gone. If you moved or renamed it, point AI Recall at where it is now: its sessions, memory and settings follow it.">Recover</button>
         <button class="btn danger" data-act="clean" title="Delete what the AI tools still keep about this folder: sessions, memory, settings, prompt history. Shows everything first; Undo puts it back.">Delete</button>` : `
         ${state.pick
-          ? `<button class="btn primary" data-act="choose" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Close this page and resume the latest session in the terminal you started airecall from (Enter)' : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${latest(p) ? 'Resume here ↵' : 'Open here ↵'}</button>`
+          ? `<button class="btn primary" data-act="choose" data-session="${esc(latest(p)?.id ?? '')}" title="${latest(p) ? 'Close this page and resume the latest session in the terminal you started airecall from (Enter)' : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${latest(p) ? 'Resume here ↵' : 'Open here ↵'}</button>`
           : `<button class="btn primary" data-act="copy-resume" ${p.resume ? '' : 'disabled'} title="cd into folder and resume a Claude session">Copy resume cmd</button>`}
-        <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" ${p.exists ? '' : 'disabled'} title="${latest(p) ? 'Open a new terminal window and resume the latest session there' : 'Open a new terminal window here and start a new session'}">New window</button>
-        <button class="btn" data-act="handoff" ${p.exists && p.sessions.length ? '' : 'disabled'} title="Write a handoff summary and continue this work in another AI tool">Continue in…</button>
-        <button class="btn" data-act="open" data-app="vscode" ${p.exists ? '' : 'disabled'}>VS Code</button>
-        <button class="btn" data-act="open" data-app="folder" ${p.exists ? '' : 'disabled'}>Folder</button>
-        <button class="btn" data-act="move" title="Move this project to another folder: its Claude Code sessions and memory, and the folder itself if you want. Shows what will change first; Undo puts it back.">Move to…</button>
-        <button class="btn" data-act="clean" title="Delete sessions (all or some), agent folders in the project (.claude, .codex…) and what the AI tools keep about this folder in your home folder. Shows everything first; Undo puts it back.">Clean up…</button>`}
+        <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" title="${latest(p) ? `Open a new ${esc(termLabel())} window and resume the latest session there` : `Open a new ${esc(termLabel())} window here and start a new session`}">${latest(p) ? 'Resume in new window' : 'Start in new window'}</button>
+        <button class="btn" data-act="handoff" ${p.sessions.length ? '' : 'disabled'} title="Write a handoff summary and continue this work in another AI tool">Continue in…</button>
+        <div class="menu">
+          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false">Open ▾</button>
+          <div class="menu-list right" role="menu" hidden>
+            <button class="menu-item" role="menuitem" data-act="open" data-app="folder">Open Folder <span class="muted small">${state.platform === 'darwin' ? 'Finder' : state.platform === 'win32' ? 'Explorer' : 'file manager'}</span></button>
+            <button class="menu-item" role="menuitem" data-act="open" data-app="shell">Open Terminal in Folder <span class="muted small">${esc(termLabel())}</span></button>
+            <button class="menu-item" role="menuitem" data-act="open" data-app="vscode">Open in VS Code</button>
+          </div>
+        </div>
+        <div class="menu">
+          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="Move or clean up this project" aria-label="More actions">⋯</button>
+          <div class="menu-list right" role="menu" hidden>
+            ${state.pick && p.resume ? '<button class="menu-item" role="menuitem" data-act="copy-resume">Copy resume command</button>' : ''}
+            <button class="menu-item" role="menuitem" data-act="move" title="Move this project to another folder: its Claude Code sessions and memory, and the folder itself if you want. Shows what will change first; Undo puts it back.">Move to…</button>
+            <button class="menu-item" role="menuitem" data-act="clean" title="Delete sessions (all or some), agent folders in the project (.claude, .codex…) and what the AI tools keep about this folder in your home folder. Shows everything first; Undo puts it back.">Clean up…</button>
+          </div>
+        </div>`}
       </div>
     </div>
     ${headline ? `<p class="headline">${esc(headline)}</p>` : ''}
@@ -488,6 +500,15 @@ function showMore() {
       <button class="btn" data-act="discover">Discover CLIs…</button>
     </div>
 
+    <h3 class="section-title">Terminal</h3>
+    <div class="card more-row">
+      <div><b>New windows open in</b><div class="s-sub">Used by Resume in new window, Open Terminal in Folder and Continue in…. By default, the terminal you started AI Recall from.</div></div>
+      <select id="term-pick">
+        <option value="">Same as where AI Recall runs${state.terminalSet ? '' : ` (${esc(termLabel())})`}</option>
+        ${(state.terminals ?? []).filter((t) => t.installed).map((t) => `<option value="${esc(t.id)}" ${state.terminalSet === t.id ? 'selected' : ''}>${esc(t.label)}${t.runs ? '' : ' (command goes to the clipboard)'}</option>`).join('')}
+      </select>
+    </div>
+
     <h3 class="section-title">Skills</h3>
     <div class="card more-row">
       <div><b>Skills</b><div class="s-sub">Every skill your AI tools can load: usage, context cost, updates, deprecated ones and what you could remove. Turn skills on or off per tool, or remove them. Also the toolbox button at the top (k).</div></div>
@@ -496,7 +517,7 @@ function showMore() {
 
     <h3 class="section-title">About</h3>
     <div class="card more-row">
-      <div class="s-sub">AI Recall reads the session files AI coding tools keep on this computer and never changes them. It only writes when you ask: skill on/off settings, removed skills, handoff notes. Nothing leaves your machine.</div>
+      <div class="s-sub">AI Recall reads the session files AI coding tools keep on this computer and never changes them. It only writes when you ask: skill on/off settings, removed skills, handoff notes, Move to… and Clean up… (both backed up, with Undo). Nothing leaves your machine.</div>
       <a class="btn small" href="${REPO}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </div>
 
@@ -1019,7 +1040,13 @@ $('#list').addEventListener('click', (e) => {
   const li = e.target.closest('.item');
   if (li) select(li.dataset.id);
 });
-$('#detail').addEventListener('change', (e) => {
+$('#detail').addEventListener('change', async (e) => {
+  if (e.target.id === 'term-pick') {
+    const r = await api('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ terminal: e.target.value || null }) }).catch(() => null);
+    if (!r?.ok) return toast(r ? `Not saved: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+    applyTerminal(await r.json());
+    return toast(`New windows open in ${termLabel()}`);
+  }
   const sel = e.target.closest('select[data-skill-mode]');
   if (sel) skillChange('/api/skills/mode', { id: sel.dataset.id, tool: sel.dataset.tool, mode: sel.value });
 });
@@ -1053,6 +1080,15 @@ $('#detail').addEventListener('click', async (e) => {
     case 'handoff':
       showHandoff(p, b.dataset.session || undefined);
       break;
+    case 'menu': {
+      const list = b.nextElementSibling;
+      const open = list.hidden;
+      closeMenus();
+      list.hidden = !open;
+      b.setAttribute('aria-expanded', String(open));
+      if (open) list.querySelector('.menu-item')?.focus();
+      break;
+    }
     case 'move':
       showMove(p);
       break;
@@ -1102,7 +1138,13 @@ $('#detail').addEventListener('click', async (e) => {
       break;
     case 'open': {
       const r = await api('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, app: b.dataset.app, sessionId: b.dataset.session || undefined }) });
-      toast(!r.ok ? `Could not open: ${(await errText(r)) || r.status}` : b.dataset.app === 'terminal' ? (b.dataset.session ? 'Opening a new terminal and resuming…' : 'Opening a new terminal and starting a session…') : `Opening ${b.dataset.app}…`);
+      const d = r.ok ? await r.json().catch(() => ({})) : {};
+      const term = d.terminal ?? termLabel();
+      toast(!r.ok ? `Could not open: ${(await errText(r)) || r.status}`
+        : d.note ? d.note
+        : b.dataset.app === 'terminal' ? (b.dataset.session ? `Opening ${term} and resuming…` : `Opening ${term} and starting a session…`)
+        : b.dataset.app === 'shell' ? `Opening ${term} in the folder…`
+        : b.dataset.app === 'folder' ? 'Opening the folder…' : 'Opening VS Code…');
       break;
     }
     case 'view': {
@@ -1148,6 +1190,27 @@ document.addEventListener('keydown', (e) => {
 });
 
 /** Tool catalog from tools.json (via /api/config): labels, badge colors, filter chips. */
+/** Which terminal new windows open in (More → Terminal). */
+function applyTerminal(cfg) {
+  if (Array.isArray(cfg?.terminals)) state.terminals = cfg.terminals;
+  if (cfg?.terminal) state.terminal = cfg.terminal;
+  if ('terminalSet' in (cfg ?? {})) state.terminalSet = cfg.terminalSet;
+}
+function termLabel() {
+  return state.terminals?.find((t) => t.id === state.terminal)?.label ?? 'terminal';
+}
+function closeMenus() {
+  document.querySelectorAll('.menu-list').forEach((m) => (m.hidden = true));
+  document.querySelectorAll('[data-act="menu"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+document.addEventListener('click', (e) => {
+  // a click outside a menu, or on one of its items, closes it
+  if (!e.target.closest?.('.menu') || e.target.closest?.('.menu-item')) closeMenus();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.querySelector('.menu-list:not([hidden])')) { closeMenus(); e.stopPropagation(); }
+}, true);
+
 function applyCatalog(tools) {
   state.tools = tools.filter((t) => /^[a-z][a-z0-9-]*$/.test(t.id) && /^#[0-9a-fA-F]{6}$/.test(t.color));
   for (const t of state.tools) {
@@ -1608,7 +1671,8 @@ async function launch(body, label) {
   if (body.where === 'here') {
     document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
     setTimeout(() => window.close(), 400);
-  } else if (res.prompted) toast(`Opening ${label} in a new window…`);
+  } else if (res.note) toast(res.note);
+  else if (res.prompted) toast(`Opening ${label} in a new window…`);
   else if ((body.action === 'summary' || body.action === 'ask') && res.prompt) {
     try { await navigator.clipboard.writeText(res.prompt); toast(`Opening ${label}: paste the prompt (copied)`); }
     catch { toast(`Opening ${label}: paste this: ${res.prompt}`); }
@@ -1625,6 +1689,7 @@ async function initPick() {
       document.title = `AI Recall v${cfg.version}`;
     }
     if (Array.isArray(cfg.tools)) applyCatalog(cfg.tools);
+    applyTerminal(cfg);
   } catch {}
   if (!state.pick) return;
   document.body.classList.add('pick-mode');
