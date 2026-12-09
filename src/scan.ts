@@ -13,7 +13,7 @@ import { scanCline } from './adapters/cline.ts';
 import { scanVscode } from './adapters/vscode.ts';
 import { buildDocs, type Doc } from './search.ts';
 import { bestCost, sessionCost } from './stats.ts';
-import { syncStore } from './store.ts';
+import { loadAliases, syncStore } from './store.ts';
 import type { Contribution, GitInfo, InstructionFile, Project, Prompt, Tool } from './types.ts';
 import { validPath } from './resume.ts';
 import { HOME, clean, readText, readdir, redact, skillName, slug, stat } from './util.ts';
@@ -43,6 +43,7 @@ export interface ScanResult {
 export async function scanAll(): Promise<ScanResult> {
   const t0 = Date.now();
   const errors: string[] = [];
+  aliases = loadAliases();
   const adapters: [string, () => Promise<Contribution[]>][] = [
     ['claude', scanClaude],
     ['copilot-cli', scanCopilotCli],
@@ -145,8 +146,29 @@ function pushAll<T>(target: T[], items: T[] | undefined, cap = Infinity): void {
   }
 }
 
+/** Folders moved with Move to… / Recover: old path -> new path (only used while the old folder is gone). */
+let aliases = new Map<string, string>();
+
+/** The path a moved folder's leftovers (old prompts, old sessions) are listed under. */
+export function followAlias(key: string, map = aliases): string {
+  for (let hop = 0; hop < 5 && map.size; hop++) {
+    let next: string | undefined;
+    for (const [from, to] of map) {
+      if (key !== from && !key.startsWith(from + path.sep)) continue;
+      if (stat(from)?.isDirectory()) continue; // the old folder is back: it is its own project again
+      next = to + key.slice(from.length);
+      break;
+    }
+    if (!next) break;
+    key = next;
+  }
+  return key;
+}
+
 function merge(map: Map<string, Project>, c: Contribution): void {
-  const key = normalize(c.path);
+  const real = normalize(c.path);
+  const key = followAlias(real);
+  const aliased = key !== real;
   let p = map.get(key);
   if (!p) {
     p = {
@@ -176,7 +198,7 @@ function merge(map: Map<string, Project>, c: Contribution): void {
   if (c.promptCount) p.promptCount += c.promptCount;
   pushAll(p.todos, c.todos, 500);
   pushAll(p.plans, c.plans, 50);
-  if (c.claudeConfig) p.claudeConfig = c.claudeConfig;
+  if (c.claudeConfig && (!aliased || !p.claudeConfig)) p.claudeConfig = c.claudeConfig; // the new folder's own settings win
 }
 
 /** Returns the full (uncapped) prompt history; p.prompts is capped. */

@@ -1,0 +1,205 @@
+// Clean up / Delete: a project's sessions (Claude Code, Codex), its agent folders, and what the tools keep
+// about the folder in the home folder (~/.claude.json, prompt history, Codex trust); backed up, undone, purged.
+// Also Recover: a folder renamed by hand, its leftovers listed under the new name.
+// HOME must be set before importing the scanner (util.ts reads os.homedir() at load).
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'airecall-clean-')));
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+process.env.AIRECALL_DATA = path.join(home, '.airecall');
+process.env.PATH = path.join(home, 'bin');
+delete process.env.CODEX_HOME;
+
+const w = (rel: string, body: string) => {
+  const f = path.isAbsolute(rel) ? rel : path.join(home, rel);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, body);
+  return f;
+};
+const r = (rel: string) => fs.readFileSync(path.isAbsolute(rel) ? rel : path.join(home, rel), 'utf8');
+const has = (rel: string) => fs.existsSync(path.isAbsolute(rel) ? rel : path.join(home, rel));
+const enc = (p: string) => p.replace(/[^a-zA-Z0-9]/g, '-');
+const jsonl = (rows: object[]) => rows.map((x) => JSON.stringify(x)).join('\n') + '\n';
+const T0 = Date.parse('2026-11-20T10:00:00Z');
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+const old = (f: string) => fs.utimesSync(f, new Date(T0), new Date(T0));
+
+const app = path.join(home, 'Work', 'App');
+const other = path.join(home, 'Work', 'Other');
+fs.mkdirSync(app, { recursive: true });
+fs.mkdirSync(other, { recursive: true });
+w(path.join(app, 'main.txt'), 'hello');
+w(path.join(app, '.claude', 'settings.local.json'), '{}');
+w(path.join(app, 'CLAUDE.md'), '# App');
+
+const A = '11111111-aaaa-4aaa-8aaa-111111111111';
+const B = '22222222-bbbb-4bbb-8bbb-222222222222';
+const C = '33333333-cccc-4ccc-8ccc-333333333333';
+function claudeSession(id: string, cwd: string, title: string) {
+  const f = w(`.claude/projects/${enc(cwd)}/${id}.jsonl`, jsonl([
+    { type: 'user', cwd, sessionId: id, timestamp: at(0), message: { role: 'user', content: `work on ${title}` } },
+    { type: 'ai-title', aiTitle: title },
+  ]));
+  old(f);
+  return f;
+}
+const sA = claudeSession(A, app, 'First');
+const sB = claudeSession(B, app, 'Second');
+claudeSession(C, other, 'Elsewhere');
+w(`.claude/projects/${enc(app)}/${A}/subagents/x.jsonl`, '{}\n');
+w(`.claude/file-history/${A}/f1`, 'v1');
+w(`.claude/projects/${enc(app)}/memory/MEMORY.md`, '- [Note](note.md) — x\n');
+w(`.claude/projects/${enc(app)}/memory/note.md`, '---\nname: note\n---\nN.\n');
+w('.claude.json', JSON.stringify({ numStartups: 3, projects: { [app]: { hasTrustDialogAccepted: true }, [other]: { hasTrustDialogAccepted: true } } }, null, 2) + '\n');
+const histRows = [
+  { display: 'old one', timestamp: T0 - 5000, project: app, sessionId: A },
+  { display: 'elsewhere', timestamp: T0 - 4000, project: other, sessionId: C },
+  { display: 'second', timestamp: T0 - 3000, project: app, sessionId: B },
+  { display: 'later elsewhere', timestamp: T0 - 1000, project: other },
+];
+w('.claude/history.jsonl', jsonl(histRows));
+// Codex: a rollout in App, its history line, and a trust entry
+const X = '44444444-dddd-4ddd-8ddd-444444444444';
+const rollout = w(`.codex/sessions/2026/11/20/rollout-2026-11-20T10-00-00-${X}.jsonl`, jsonl([
+  { timestamp: at(0), type: 'session_meta', payload: { id: X, cwd: app, timestamp: at(0) } },
+  { timestamp: at(1), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'codex task' }] } },
+]));
+old(rollout);
+w('.codex/history.jsonl', jsonl([{ session_id: X, ts: 1, text: 'codex task' }, { session_id: 'zzzz', ts: 2, text: 'keep' }]));
+const toml = `model = "o3"\n\n[projects."${app}"]\ntrust_level = "trusted"\n\n[projects."${other}"]\ntrust_level = "trusted"\n`;
+w('.codex/config.toml', toml);
+
+const { scanAll } = await import('../src/scan.ts');
+const cl = await import('../src/clean.ts');
+const mv = await import('../src/move.ts');
+const find = async (p: string) => {
+  const scan = await scanAll();
+  return { scan, p: scan.projects.find((x) => x.path === p) };
+};
+
+test('plan lists sessions, agent folders and home references; touches nothing', async () => {
+  const { scan, p } = await find(app);
+  assert.ok(p);
+  const plan = cl.planClean(scan.projects, p!);
+  const keys = plan.items.map((x) => x.key).sort();
+  assert.deepEqual(keys, [
+    'h:claude-folder', 'h:claude-history', 'h:claude-json', 'h:codex-config',
+    'p:.claude', 'p:CLAUDE.md',
+    `s:claude:${A}`, `s:claude:${B}`, `s:codex:${X}`,
+  ].sort());
+  const item = (k: string) => plan.items.find((x) => x.key === k)!;
+  assert.equal(item('p:CLAUDE.md').on, false, 'instruction files are not ticked by default');
+  assert.equal(item('p:.claude').on, true);
+  assert.equal(item('h:claude-folder').needs, 'claude');
+  assert.match(item('h:claude-history').label, /^2 prompts/);
+  assert.ok(item(`s:claude:${A}`).shown.some((f) => f.endsWith(`file-history/${A}`)), 'session extras go with it');
+  assert.ok(has(sA) && has(path.join(app, '.claude')));
+});
+
+test('the home folder of a project is never offered as its agent folder', async () => {
+  w('.claude/projects/' + enc(home) + '/' + '55555555-eeee-4eee-8eee-555555555555.jsonl', jsonl([{ type: 'user', cwd: home, sessionId: '55555555-eeee-4eee-8eee-555555555555', timestamp: at(0), message: { role: 'user', content: 'hi' } }]));
+  const { scan, p } = await find(home);
+  assert.ok(p);
+  const plan = cl.planClean(scan.projects, p!);
+  assert.equal(plan.items.filter((x) => x.group === 'project').length, 0);
+  fs.rmSync(path.join(home, '.claude/projects', enc(home)), { recursive: true });
+});
+
+test('a home folder holding sessions goes only with all of them', async () => {
+  const { scan, p } = await find(app);
+  assert.throws(() => cl.runClean(scan.projects, p!, ['h:claude-folder', `s:claude:${A}`]), /still holds the session "Second"/);
+  assert.ok(has(sA) && has(sB), 'refused before anything moved');
+});
+
+test('clean up some, then everything; undo puts it all back; purge deletes the backup', async () => {
+  // just one session and the Codex trust entry
+  let { scan, p } = await find(app);
+  const r1 = cl.runClean(scan.projects, p!, [`s:claude:${A}`, 'h:codex-config']);
+  assert.ok(!has(sA) && !has(`.claude/projects/${enc(app)}/${A}`) && !has(`.claude/file-history/${A}`));
+  assert.ok(has(sB));
+  assert.ok(!r('.codex/config.toml').includes(`[projects."${app}"]`));
+  assert.ok(r('.codex/config.toml').includes(`[projects."${other}"]`), 'other folders keep their trust');
+  assert.equal(r1.sessions, 1);
+  assert.equal(r1.home, 1);
+
+  // everything else that is ticked by default, plus CLAUDE.md
+  ({ scan, p } = await find(app));
+  const plan = cl.planClean(scan.projects, p!);
+  const keys = plan.items.filter((x) => x.on || x.key === 'p:CLAUDE.md').map((x) => x.key);
+  const r2 = cl.runClean(scan.projects, p!, keys);
+  assert.ok(!has(sB) && !has(`.claude/projects/${enc(app)}`), 'claude folder (memory) gone');
+  assert.ok(!has(path.join(app, '.claude')) && !has(path.join(app, 'CLAUDE.md')));
+  assert.ok(has(path.join(app, 'main.txt')), 'project files untouched');
+  assert.ok(!has(rollout));
+  assert.deepEqual(r('.codex/history.jsonl').trim().split('\n').map((l) => JSON.parse(l).text), ['keep']);
+  const cfg = JSON.parse(r('.claude.json'));
+  assert.equal(cfg.projects[app], undefined);
+  assert.ok(cfg.projects[other] && cfg.numStartups === 3);
+  assert.ok(r('.claude.json').startsWith('{\n  "numStartups"'), 'indent kept');
+  assert.deepEqual(r('.claude/history.jsonl').trim().split('\n').map((l) => JSON.parse(l).display), ['elsewhere', 'later elsewhere']);
+  assert.ok(has(`.claude/projects/${enc(other)}/${C}.jsonl`), 'other projects untouched');
+  ({ scan } = await find(app));
+  assert.equal(scan.projects.find((x) => x.path === app && (x.sessions.length || x.promptCount || x.memory.length)), undefined, 'nothing left to list');
+
+  // a prompt typed elsewhere while it was cleaned stays when undone, in time order
+  fs.appendFileSync(path.join(home, '.claude/history.jsonl'), JSON.stringify({ display: 'newest', timestamp: T0, project: other }) + '\n');
+  const u2 = cl.undoClean(r2.id);
+  assert.deepEqual(u2.skipped, []);
+  const u1 = cl.undoClean(r1.id);
+  assert.deepEqual(u1.skipped, []);
+  assert.ok(has(sA) && has(sB) && has(`.claude/file-history/${A}/f1`) && has(`.claude/projects/${enc(app)}/memory/note.md`));
+  assert.ok(has(path.join(app, '.claude/settings.local.json')) && has(path.join(app, 'CLAUDE.md')) && has(rollout));
+  assert.deepEqual(r('.claude/history.jsonl').trim().split('\n').map((l) => JSON.parse(l).display), ['old one', 'elsewhere', 'second', 'later elsewhere', 'newest']);
+  assert.ok(JSON.parse(r('.claude.json')).projects[app].hasTrustDialogAccepted);
+  assert.ok(r('.codex/config.toml').includes(`[projects."${app}"]\ntrust_level = "trusted"`));
+  assert.equal(r('.codex/history.jsonl').trim().split('\n').length, 2);
+  assert.throws(() => cl.undoClean(r1.id), /already undone/);
+
+  // purge
+  const list = cl.listCleans();
+  assert.equal(list.length, 2);
+  cl.purgeClean(r1.id);
+  assert.ok(!has(`.airecall/cleaned/${r1.id}`));
+  assert.throws(() => cl.undoClean(r1.id), /unknown clean up/);
+  assert.throws(() => cl.purgeClean('../../etc'), /unknown clean up/);
+});
+
+test('a running session is refused, and so is its folder', async () => {
+  fs.utimesSync(sB, new Date(), new Date()); // just written
+  const { scan, p } = await find(app);
+  const plan = cl.planClean(scan.projects, p!);
+  assert.ok(plan.items.find((x) => x.key === `s:claude:${B}`)!.blocked);
+  assert.ok(plan.items.find((x) => x.key === 'h:claude-folder')!.blocked);
+  assert.throws(() => cl.runClean(scan.projects, p!, [`s:claude:${B}`]), /close it first/);
+  old(sB);
+});
+
+test('Recover: a folder renamed by hand; memory, settings and old prompts follow it; undo', async () => {
+  const gone = path.join(home, 'Work', 'Other');
+  const now = path.join(home, 'Work', 'Other-renamed');
+  fs.renameSync(gone, now);
+  let { scan, p } = await find(gone);
+  assert.ok(p && !p.exists);
+  assert.deepEqual(mv.suggestNewHome(scan.projects, p!), [now]);
+  const plan = mv.planMove(scan.projects, p!, now);
+  assert.ok(plan.alreadyMoved);
+  // nothing ticked: still allowed, the history follows
+  const rec = mv.runMove(scan.projects, p!, now, { sessions: [], memory: [], folder: false });
+  ({ scan } = await find(now));
+  assert.equal(scan.projects.find((x) => x.path === gone), undefined, 'old entry gone from the list');
+  const q = scan.projects.find((x) => x.path === now)!;
+  assert.ok(q.exists, 'new folder');
+  assert.equal(q.promptCount, 3, 'old prompts (incl. the one added during the clean up test) listed under the new folder');
+  assert.ok(q.sessions.some((s) => s.id === C), 'old session listed under the new folder');
+  assert.ok(JSON.parse(r('.claude.json')).projects[now], 'settings copied');
+  mv.undoMove(rec.id);
+  ({ scan } = await find(gone));
+  assert.ok(scan.projects.find((x) => x.path === gone), 'back under the old name after undo');
+  // the old folder coming back makes it its own project again
+  fs.renameSync(now, gone);
+});

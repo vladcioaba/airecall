@@ -429,3 +429,5 @@ table.skills td:first-child { min-width: 240px; }
 #mv-count { margin-right: auto; }
 .modal-card .field .row { flex-wrap: wrap; }
 .modal-card .field .row input { flex: 1 1 220px; min-width: 0; }
+.mv-mark { flex: none; width: 13px; text-align: center; }
+.cl-line { display: block; line-height: 1.6; }

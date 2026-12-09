@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Project } from './types.ts';
 import { HOME, encodeClaudePath, readJson, readText, tildify } from './util.ts';
-import { summariesDir } from './store.ts';
+import { setAlias, summariesDir } from './store.ts';
 import { validPath, validSessionId } from './resume.ts';
 import { TOOLS } from './tools.ts';
 
@@ -57,8 +57,10 @@ type Op =
   | { kind: 'session'; id: string; from: string; to: string; backup: string; size: number; mtime: number }
   | { kind: 'session-dir'; from: string; to: string }
   | { kind: 'memory'; from: string; to: string }
+  | { kind: 'park'; from: string; to: string }
   | { kind: 'index'; file: string; backup?: string; size: number; mtime: number }
-  | { kind: 'claude-json'; key: string; value: string };
+  | { kind: 'claude-json'; key: string; value: string }
+  | { kind: 'alias'; from: string; to: string };
 
 interface Manifest {
   version: 1;
@@ -155,11 +157,58 @@ export function planMove(projects: Project[], p: Project, to: string): MovePlan 
   const notMoved: string[] = [];
   const byTool = new Map<string, number>();
   for (const s of p.sessions) if (s.tool !== 'claude') byTool.set(s.tool, (byTool.get(s.tool) ?? 0) + 1);
-  for (const [t, n] of byTool) notMoved.push(`${TOOLS[t]?.label ?? t}: ${n} session${n === 1 ? '' : 's'} stay listed under the old folder (AI Recall can only move Claude Code sessions).`);
+  const after = '; once the folder itself is at the new place, AI Recall lists them there';
+  for (const [t, n] of byTool) notMoved.push(`${TOOLS[t]?.label ?? t}: ${n} session${n === 1 ? ' is' : 's are'} not moved (AI Recall can only move Claude Code sessions)${after}.`);
   const archived = p.sessions.filter((s) => s.tool === 'claude' && s.archived).length;
-  if (archived) notMoved.push(`${archived} older Claude Code session${archived === 1 ? '' : 's'} whose transcript${archived === 1 ? ' is' : 's are'} already gone stay under the old folder.`);
-  if (p.sessions.some((s) => s.tool === 'claude')) notMoved.push("Claude Code's prompt history (~/.claude/history.jsonl) is not changed: prompts typed before the move stay listed under the old folder.");
+  if (archived) notMoved.push(`${archived} older Claude Code session${archived === 1 ? '' : 's'} whose transcript${archived === 1 ? ' is' : 's are'} already gone stay filed under the old folder${after}.`);
+  if (p.sessions.some((s) => s.tool === 'claude') || p.promptCount) notMoved.push(`Claude Code's prompt history (~/.claude/history.jsonl) is not changed${after}.`);
   return { from, to, canMoveFolder, folderNote, alreadyMoved, sessions, memory, claudeConfig, notMoved, problems };
+}
+
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** How alike two folder names are, 0 to 1: same letters, one the start of the other, or a typo apart. */
+function nameScore(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  let cp = 0;
+  while (cp < a.length && cp < b.length && a[cp] === b[cp]) cp++;
+  const short = Math.min(a.length, b.length), long = Math.max(a.length, b.length);
+  if (cp >= 4 && cp >= short * 0.8) return 0.6 + (0.35 * cp) / long;
+  if (short >= 5 && Math.abs(a.length - b.length) <= 2) {
+    // edit distance up to 2
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    if (prev[b.length]! <= 2) return 0.7;
+  }
+  return 0;
+}
+
+/** Where a project whose folder is gone probably went: a similar name next to where it was, or a known project with its name. */
+export function suggestNewHome(projects: Project[], p: Project): string[] {
+  if (isDir(p.path)) return [];
+  const want = squash(path.basename(p.path));
+  if (want.length < 3) return [];
+  const found = new Map<string, number>();
+  let dir = path.dirname(p.path);
+  while (dir !== path.dirname(dir) && !isDir(dir)) dir = path.dirname(dir);
+  if (dir !== path.dirname(dir) && dir !== path.dirname(HOME)) {
+    for (const name of safeList(dir).slice(0, 5000)) {
+      if (name.startsWith('.')) continue;
+      const score = nameScore(want, squash(name));
+      if (score && isDir(path.join(dir, name))) found.set(path.join(dir, name), score);
+    }
+  }
+  for (const q of projects) {
+    if (q === p || !q.exists || found.has(q.path)) continue;
+    const score = nameScore(want, squash(path.basename(q.path)));
+    if (score >= 0.9) found.set(q.path, score - 0.05);
+  }
+  return [...found].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([x]) => x);
 }
 
 function safeList(dir: string): string[] {
@@ -222,7 +271,7 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
   if (clash) throw new Error(`The new folder already has a memory file named ${clash.name}.`);
   if (req.folder && !plan.canMoveFolder) throw new Error(plan.folderNote || 'The folder cannot move.');
   if (!req.folder && !isDir(to)) throw new Error(`${tildify(to)} does not exist: also move the folder there, or create it first.`);
-  if (!req.folder && !sessions.length && !memory.length) throw new Error('Nothing selected to move.');
+  if (!req.folder && !plan.alreadyMoved && !sessions.length && !memory.length) throw new Error('Nothing selected to move.');
   const whole = req.folder || plan.alreadyMoved; // the project itself moved: paths inside it follow, and its settings
   const newDir = path.join(PROJECTS(), encodeClaudePath(to));
   for (const s of sessions) if (exists(path.join(newDir, s.id + '.jsonl'))) throw new Error(`The new folder already has a session ${s.id}.`);
@@ -290,6 +339,12 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
         fs.writeFileSync(indexes[0]!, keep.join('\n'));
         const st = fs.statSync(indexes[0]!);
         done({ kind: 'index', file: indexes[0]!, backup: backups[0], size: st.size, mtime: st.mtimeMs });
+        // nothing left in the old memory folder: its empty index goes to the backup too
+        if (!keep.join('').trim() && !safeList(oldM).some((f) => f !== 'MEMORY.md' && f.endsWith('.md'))) {
+          const parked = path.join(dir, 'memory', 'old-MEMORY.emptied.md');
+          moveFile(indexes[0]!, parked);
+          done({ kind: 'park', from: indexes[0]!, to: parked });
+        }
       }
       if (lines.length) {
         const cur = backups[1] ? fs.readFileSync(indexes[1]!, 'utf8') : '';
@@ -316,6 +371,8 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
         fs.renameSync(tmp, CLAUDE_JSON());
         done({ kind: 'claude-json', key: to, value: JSON.stringify(cfg.projects[to]) });
       }
+      // what still names the old folder (prompt history, other tools, old sessions) is listed under the new one
+      if (!isDir(plan.from) && setAlias(plan.from, to)) done({ kind: 'alias', from: plan.from, to });
     }
   } catch (e) {
     undoOps(dir, m);
@@ -372,6 +429,7 @@ function undoOps(dir: string, m: Manifest): string[] {
           break;
         case 'session-dir':
         case 'memory':
+        case 'park':
           if (exists(op.from) || !exists(op.to)) skipped.push(`${tildify(op.to)}: already gone or back`);
           else moveFile(op.to, op.from);
           break;
@@ -381,6 +439,9 @@ function undoOps(dir: string, m: Manifest): string[] {
             if (exists(op.file)) park(op.file);
             if (op.backup) fs.copyFileSync(op.backup, op.file);
           }
+          break;
+        case 'alias':
+          if (!setAlias(op.from, undefined, op.to)) skipped.push(`${tildify(op.from)}: now points somewhere else`);
           break;
         case 'claude-json': {
           const raw = fs.readFileSync(CLAUDE_JSON(), 'utf8');

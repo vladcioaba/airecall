@@ -16,7 +16,7 @@ import { HOME, num, skillName, text } from './util.ts';
  *  - entries older than AIRECALL_INDEX_DAYS (default 365) or beyond 10k sessions are dropped
  *  - `airecall forget <project|session>` / `airecall purge` delete data
  *  - AIRECALL_NO_INDEX=1 disables it entirely
- * This is the ONLY place airecall writes.
+ * Its other files: aliases.json (moved folders) and the backups of Move to… and Clean up.
  */
 const DIR = process.env.AIRECALL_DATA ?? path.join(HOME, '.airecall');
 const FILE = path.join(DIR, 'sessions.json');
@@ -120,21 +120,26 @@ export function loadStore(): Stored {
 }
 
 function writeStore(store: Stored): void {
+  writePrivate(FILE, JSON.stringify(store));
+}
+
+/** Write a file in ~/.airecall: private, never through a planted link, all at once. */
+function writePrivate(file: string, data: string): void {
   if (!safeDir(true)) return;
   try {
-    if (fs.lstatSync(FILE).isSymbolicLink()) fs.unlinkSync(FILE); // never write through a planted link
+    if (fs.lstatSync(file).isSymbolicLink()) fs.unlinkSync(file); // never write through a planted link
   } catch {
     /* doesn't exist yet */
   }
-  const tmp = path.join(DIR, `.sessions.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const tmp = path.join(DIR, `.${path.basename(file, '.json')}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   try {
-    fs.writeSync(fd, JSON.stringify(store));
+    fs.writeSync(fd, data);
     fs.fchmodSync(fd, 0o600);
   } finally {
     fs.closeSync(fd);
   }
-  fs.renameSync(tmp, FILE);
+  fs.renameSync(tmp, file);
 }
 
 function prune(store: Stored): void {
@@ -193,6 +198,63 @@ export function forget(match: (e: { key: string; path: string; id: string }) => 
   return n;
 }
 
+/** Take stored sessions out of the index (for Clean up), returning them as they were so Undo can put them back. */
+export function takeEntries(keys: string[]): Record<string, unknown> {
+  const store = loadStore();
+  const out: Record<string, unknown> = Object.create(null);
+  for (const k of keys) {
+    const e = store.sessions[k];
+    if (!e) continue;
+    out[k] = e;
+    delete store.sessions[k];
+  }
+  if (Object.keys(out).length) writeStore(store);
+  return out;
+}
+
+/** Put stored sessions back (Undo of Clean up); one already there again is left as it is. */
+export function putEntries(entries: Record<string, unknown>): number {
+  const store = loadStore();
+  let n = 0;
+  for (const [k, v] of Object.entries(entries)) {
+    if (store.sessions[k] || ['__proto__', 'constructor', 'prototype'].includes(k)) continue;
+    const e = sanitize(v);
+    if (e) {
+      store.sessions[k] = e;
+      n++;
+    }
+  }
+  if (n) writeStore(store);
+  return n;
+}
+
+// Folder aliases (~/.airecall/aliases.json): after a project folder moved, what the tools still file
+// under the old path (prompt history, old sessions) is shown under the new one. Only while the old folder is gone.
+const ALIASES = path.join(DIR, 'aliases.json');
+
+export function loadAliases(): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    if (!safeDir(false) || !fs.lstatSync(ALIASES).isFile()) return out;
+    const d = JSON.parse(fs.readFileSync(ALIASES, 'utf8'));
+    for (const [from, to] of Object.entries<unknown>(d?.aliases ?? {}).slice(0, 1000))
+      if (typeof to === 'string' && path.isAbsolute(from) && path.isAbsolute(to) && from !== to) out.set(from, to);
+  } catch {
+    /* none yet */
+  }
+  return out;
+}
+
+/** Point `from` at `to`, or (to undefined) forget `from`, but only if it still points at `expect`. */
+export function setAlias(from: string, to: string | undefined, expect?: string): boolean {
+  const all = loadAliases();
+  if (expect !== undefined && all.get(from) !== expect) return false;
+  if (to === undefined) all.delete(from);
+  else all.set(from, to);
+  writePrivate(ALIASES, JSON.stringify({ version: 1, aliases: Object.fromEntries(all) }, null, 1));
+  return true;
+}
+
 /** Remove the whole index file. */
 export function purge(): boolean {
   try {
@@ -208,7 +270,7 @@ export const STORE_FILE = FILE;
 
 /** ~/.airecall/summaries (or /asks): where `airecall summarize` / `ask` run the agent and it saves its
  *  report. Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
-export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' | 'moved' = 'summaries'): string | undefined {
+export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' | 'moved' | 'cleaned' = 'summaries'): string | undefined {
   try {
     if (!safeDir(true)) return undefined;
     const dir = path.join(DIR, name);

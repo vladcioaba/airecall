@@ -16,7 +16,8 @@ import { writeInto } from './handoff.ts';
 import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
-import { listMoves, planMove, resolveTarget, runMove, undoMove } from './move.ts';
+import { listMoves, planMove, resolveTarget, runMove, suggestNewHome, undoMove } from './move.ts';
+import { listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
 import { pluginCommand, removeSkill, setSkillMode, skillInventory, skillPath, type SkillMode } from './skills.ts';
 import { bestCost, computeStats, sessionCost } from './stats.ts';
 import type { Project, Tool } from './types.ts';
@@ -61,7 +62,7 @@ function summary(p: Project) {
 }
 
 /** Detail view: add the server-built resume command per session (the UI never builds shell text). */
-function detail(p: Project) {
+function detail(p: Project, projects: Project[] = []) {
   return {
     ...p,
     display: tildify(p.path),
@@ -77,6 +78,8 @@ function detail(p: Project) {
       resume: p.exists && !s.archived && s.tool !== 'vscode-copilot' ? resumeCommand(p.path, s.tool, s.id) : undefined,
     })),
     resume: p.exists ? resumeCommand(p.path, 'claude') : undefined,
+    // folder gone: where it probably went, for Recover
+    suggest: p.exists ? undefined : suggestNewHome(projects, p).map((x) => ({ path: x, shown: tildify(x) })),
   };
 }
 
@@ -342,6 +345,51 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         const after = await getScan(true);
         return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.record.from)?.id });
       }
+      case 'POST /api/clean/plan': {
+        // what cleaning up a project would delete; writes nothing
+        const body = await readJsonBody(req);
+        const scan = await getScan(true);
+        const p = scan.projects.find((x) => x.id === body.id);
+        if (!p) throw new HttpError(404, 'unknown project');
+        return json(res, { plan: planClean(scan.projects, p), recent: listCleans(10).filter((c) => c.path === p.path).slice(0, 3) });
+      }
+      case 'POST /api/clean': {
+        const body = await readJsonBody(req);
+        const items = Array.isArray(body.items) && body.items.length <= 20_000 && body.items.every((x: unknown) => typeof x === 'string') ? (body.items as string[]) : undefined;
+        if (!items) throw new HttpError(400, 'bad request');
+        const scan = await getScan(true);
+        const p = scan.projects.find((x) => x.id === body.id);
+        if (!p) throw new HttpError(404, 'unknown project');
+        let r;
+        try {
+          r = runClean(scan.projects, p, items);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const after = await getScan(true);
+        return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.path)?.id });
+      }
+      case 'POST /api/clean/undo': {
+        const body = await readJsonBody(req);
+        if (typeof body.id !== 'string') throw new HttpError(400, 'bad request');
+        let r;
+        try {
+          r = undoClean(body.id);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const after = await getScan(true);
+        return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.record.path)?.id });
+      }
+      case 'POST /api/clean/purge': {
+        const body = await readJsonBody(req);
+        if (typeof body.id !== 'string') throw new HttpError(400, 'bad request');
+        try {
+          return json(res, purgeClean(body.id));
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
       case 'POST /api/open': {
         const body = await readJsonBody(req);
         const scan = await getScan();
@@ -369,7 +417,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       const scan = await getScan();
       const p = scan.projects.find((x) => x.id === m[1]);
       if (!p) throw new HttpError(404, 'not found');
-      return json(res, detail(p));
+      return json(res, detail(p, scan.projects));
     }
     throw new HttpError(404, 'not found');
   }
@@ -576,7 +624,13 @@ function openWith(app: string, target: string): void {
       return;
     case 'folder':
       if (mac) execFile('open', ['-R', target], quiet); // reveal in Finder, never launch
-      else if (win) execFile('explorer', [target], quiet);
+      else if (win) {
+        // reveal in Explorer (the folder highlighted in its parent), never launch. Explorer only reads
+        // /select,"<path>" unsplit, so the argument is passed verbatim; `"` cannot occur in a Windows path.
+        const t = target.replace(/[\\/]+$/, '');
+        if (!validPath(t, 'win32') || t.includes('"')) return;
+        spawn('explorer', [`/select,"${t}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', quiet).unref();
+      }
       else execFile('xdg-open', [target], quiet);
       return;
   }

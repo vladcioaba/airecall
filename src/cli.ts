@@ -124,6 +124,8 @@ function helpText(): string {
       ['airecall skills [words] [--unused|--updates|--deprecated|--removable] [--all] [--json]', 'your skills: use, on/off, context cost, updates, what to remove (--all: project skills too)'],
       ['airecall move <from> <to> [--sessions id,…|all] [--memory file,…|all] [--files] [--dry-run]', "move a project's Claude Code sessions and memory (--files: the folder too); backed up first"],
       ['airecall move --list | --undo <id>', 'recent moves; put one back'],
+      ['airecall clean <folder> [--items key,…|all] [--yes]', 'delete sessions, agent folders (.claude…) and what the tools keep about a folder; backed up first'],
+      ['airecall clean --list | --undo <id> | --purge <id>', 'recent clean ups; put one back; delete its backup for good'],
       ['airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]', 'alerts only; exit 1 if any (cron, status line)'],
       ['airecall trace <session-id> [--limit N] [--json]', "a session's model and tool calls: time, cost, failures"],
       ['airecall stats [filter] [--days N] [--json]', 'tokens and cost by tool, model, project, day'],
@@ -151,8 +153,11 @@ function helpText(): string {
   airecall export --period q3 --format otel > traces.json
 `,
     `${bold('For AI agents')} ${dim('(put in CLAUDE.md / AGENTS.md)')}
-  To read my past AI coding work, run: airecall history --period last-week,
-  airecall search <words> --period 3m, airecall health. Read-only and local.
+  AI Recall (airecall) shows my past AI coding sessions, read-only and local.
+  airecall history --period last-week: what I worked on, as Markdown.
+  airecall search "<words>" --period 3m: past prompts, memory and sessions.
+  airecall health: failing tools and MCP servers. Add --json for data;
+  airecall help lists the rest.
 `,
     `${bold('Environment')}
   AIRECALL_BUDGET="day=20,week=100,month=300"   budgets for alerts (USD, API-price estimate)
@@ -227,7 +232,7 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
 async function main(argv: string[]): Promise<void> {
   const [cmd = 'go', ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith('--')));
-  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month', '--sessions', '--memory', '--undo'];
+  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month', '--sessions', '--memory', '--undo', '--items', '--purge'];
   const args = rest.filter((a, i) => !a.startsWith('--') && !VALUED.includes(rest[i - 1]!));
   const opt = (name: string) => {
     const i = rest.indexOf(name);
@@ -537,6 +542,56 @@ async function main(argv: string[]): Promise<void> {
       try {
         const r = mv.runMove(scan.projects, p, to, { sessions, memory, folder: flags.has('--files') });
         w(green(`\nMoved ${[r.folder && 'the folder', `${r.sessions} sessions`, `${r.memory} memory files`].filter(Boolean).join(', ')}.`) + dim(` Backup: ${r.backup}. Undo: airecall move --undo ${r.id}`));
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+      return;
+    }
+    case 'clean': {
+      const cl = await import('./clean.ts');
+      const w = (s: string) => process.stdout.write(s + '\n');
+      const what = (c: { sessions: number; project: number; home: number; bytes: number }) =>
+        [c.sessions && `${c.sessions} sessions`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`].filter(Boolean).join(', ') + ` (${(c.bytes / 1048576).toFixed(1)} MB)`;
+      if (flags.has('--list')) {
+        const list = cl.listCleans();
+        if (!list.length) return void w(dim('No clean ups with a backup.'));
+        for (const c of list) w(`${c.id}  ${c.shown}  ${dim(what(c) + (c.undone ? ', undone' : ''))}`);
+        return;
+      }
+      const undo = opt('--undo'), purgeId = opt('--purge');
+      try {
+        if (undo !== undefined) {
+          const r = cl.undoClean(undo);
+          w(`Put back: ${r.record.shown}`);
+          for (const s of r.skipped) w(dim(`  left as is: ${s}`));
+          return;
+        }
+        if (purgeId !== undefined) {
+          const r = cl.purgeClean(purgeId);
+          return void w(`Deleted the backup of ${r.shown} for good.`);
+        }
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+      if (args.length !== 1) return fail('usage: airecall clean <folder> [--items key,…|all] [--yes]   (airecall clean --list | --undo <id> | --purge <id>)');
+      const { resolveTarget } = await import('./move.ts');
+      const at = resolveTarget(args[0]);
+      if (!at) return fail('give the full folder path (or ~/…)');
+      const scan = await scanAll();
+      const p = scan.projects.find((x) => x.path === at);
+      if (!p) return fail(`AI Recall knows no project at ${tildify(at)}`);
+      const plan = cl.planClean(scan.projects, p);
+      w(`${bold(plan.exists ? 'Clean up' : 'Delete')} ${plan.shown}${plan.exists ? '' : dim(' (folder gone)')}`);
+      for (const x of plan.items)
+        w(`  ${x.on && !x.blocked ? '■' : '□'} ${x.key}  ${oneLine(x.label, 70)}${x.blocked ? red(`  (${x.blocked})`) : ''}${x.group !== 'session' ? dim(`  ${x.shown.join(', ')}`) : ''}`);
+      for (const x of plan.notCleaned) w(dim(`  · ${x}`));
+      const v = opt('--items');
+      const keys = v === undefined ? plan.items.filter((x) => x.on && !x.blocked).map((x) => x.key) : v === 'all' ? plan.items.filter((x) => !x.blocked).map((x) => x.key) : v.split(',').map((x) => x.trim()).filter(Boolean);
+      if (!keys.length) return void w(dim('\nnothing to delete'));
+      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'} (■ by default; pick with --items). Add --yes to do it.`));
+      try {
+        const r = cl.runClean(scan.projects, p, keys);
+        w(green(`\nDeleted ${what(r)}.`) + dim(` Backup: ${r.backup}. Undo: airecall clean --undo ${r.id}`));
       } catch (e) {
         return fail((e as Error).message);
       }

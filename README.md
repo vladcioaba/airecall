@@ -14,6 +14,17 @@ Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, r
   if you want, the folder itself. Also for a session started in the wrong folder: tick just that one.
   You see a preview first; everything replaced is kept in `~/.airecall/moved/` and **Undo** puts it back.
   Open sessions are refused. Other tools' sessions stay where they are.
+- **Clean up…** deletes what you pick: a project's sessions (all or some, Claude Code, Codex, Copilot CLI,
+  Gemini CLI, Qwen Code, Kimi), its agent folders and files (`.claude/`, `.codex/`, `.gemini/`…; `CLAUDE.md`
+  and other instruction files only if you tick them), and what the tools keep about the folder in your home
+  folder: Claude Code's project folder and memory, its `~/.claude.json` entry, its lines in Claude Code's
+  prompt history, Codex's trust entry, Gemini CLI's project folder. The project's own files are never
+  touched. Everything goes to `~/.airecall/cleaned/` first: **Undo** puts it back, **Delete backup** frees
+  the space for good.
+- **A project whose folder is gone** shows two buttons. **Recover**: if you moved or renamed the folder,
+  AI Recall suggests where it went (a similar name nearby); its sessions, memory and settings follow it,
+  and its old prompts and sessions are listed under the new folder from then on. **Delete**: the same
+  clean up as above, for a folder you removed on purpose.
 - **Summarize…** picks a date range and starts an AI tool that reads your history for those days
   (`airecall history`) and writes a report per project. AI agents can query AI Recall the same way
   on their own: see [For AI agents](#for-ai-agents).
@@ -79,7 +90,15 @@ everything it reads as hostile:
 - **Move to…:** writes only after the preview, and only what you ticked. Each original goes to
   `~/.airecall/moved/<id>/` before anything changes; on any error the move rolls back. Undo leaves alone
   anything changed since (a resumed session, new memory). `~/.claude.json` gets a copy of the old
-  folder's entry under the new path; the old entry stays.
+  folder's entry under the new path; the old entry stays. When the folder itself moved, AI Recall notes
+  old path → new path in `~/.airecall/aliases.json` (used only while the old folder is gone).
+- **Clean up / Delete:** writes only after the preview, and only what you ticked. Nothing is deleted
+  outright: files and folders are moved to `~/.airecall/cleaned/<id>/`, removed lines and settings are
+  saved there, and on any error everything is put back. Running sessions (or ones written in the last two
+  minutes) are refused, and so is a tool's project folder while one of its sessions is kept. A project at
+  your home folder is never offered its `.claude` etc. (those are the tools' own folders). Prompt-history
+  files are rewritten in one swap, carrying over lines a tool appends meanwhile. Only **Delete backup**
+  (two clicks) or `airecall clean --purge <id>` deletes for good.
 - **Handoff file:** only when you click **Continue in…**, airecall writes `<project>/.airecall/HANDOFF.md`
   and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
   The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
@@ -172,6 +191,9 @@ airecall skills [--unused|--updates|--deprecated|--removable] [--all]   # your s
 airecall move ~/Work ~/Work/App --sessions <id> --memory <file.md>    # re-home sessions/memory (preview: --dry-run)
 airecall move ~/old ~/new --files     # move the folder itself, with all its sessions and memory
 airecall move --list | --undo <id>    # recent moves; put one back from ~/.airecall/moved/
+airecall clean ~/old-project          # preview what Clean up would delete (■ = ticked by default)
+airecall clean ~/old-project --yes    # do it (pick with --items key,…|all); backed up first
+airecall clean --list | --undo <id> | --purge <id>   # recent clean ups; put one back; delete its backup
 airecall check                    # alerts only; exit 1 if any (AIRECALL_BUDGET="day=20,week=100")
 airecall trace <session-id>       # a session's timeline (Claude Code)
 airecall timesheet --period last-week   # active hours per project per day
