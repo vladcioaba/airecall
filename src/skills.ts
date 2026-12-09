@@ -443,15 +443,37 @@ function presentTools(projects: Project[]): Set<Tool> {
 const pluginName = (id: string) => id.split('@')[0]!;
 
 /** Commands Claude Code runs from your settings: the status line and every hook, with ~ and $HOME expanded. */
-export function settingsCommands(settings: any): { kind: string; cmd: string }[] {
-  const out: { kind: string; cmd: string }[] = [];
+export function settingsCommands(settings: any): { kind: string; cmd: string; via?: string }[] {
+  const out: { kind: string; cmd: string; via?: string }[] = [];
   const norm = (c: string) => c.replace(/\$\{?HOME\}?|(^|[\s"'=])~(?=\/)/g, (m, pre) => (m.startsWith('$') ? HOME : `${pre ?? ''}${HOME}`));
-  if (typeof settings?.statusLine?.command === 'string') out.push({ kind: 'statusLine', cmd: norm(settings.statusLine.command) });
+  const add = (kind: string, raw: string) => {
+    const cmd = norm(raw);
+    out.push({ kind, cmd });
+    // a wrapper script (e.g. ~/.claude/statusline.sh) that runs a skill's script: read it, one level deep
+    for (const f of scriptsIn(cmd)) {
+      const text = readText(f, 256 * 1024);
+      if (text) out.push({ kind, cmd: norm(text), via: f });
+    }
+  };
+  if (typeof settings?.statusLine?.command === 'string') add('statusLine', settings.statusLine.command);
   const hooks = settings?.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
   for (const [event, groups] of Object.entries<any>(hooks))
     for (const g of Array.isArray(groups) ? groups.slice(0, 50) : [])
-      for (const h of Array.isArray(g?.hooks) ? g.hooks.slice(0, 50) : []) if (typeof h?.command === 'string') out.push({ kind: event, cmd: norm(h.command) });
+      for (const h of Array.isArray(g?.hooks) ? g.hooks.slice(0, 50) : []) if (typeof h?.command === 'string') add(event, h.command);
   return out;
+}
+
+/** Script files a command names: absolute paths inside your home folder to real, small, plain files. */
+function scriptsIn(cmd: string): string[] {
+  const found = new Set<string>();
+  for (const m of cmd.matchAll(/"([^"]+)"|'([^']+)'|([^\s"';|&<>()`]+)/g)) {
+    const p = m[1] ?? m[2] ?? m[3] ?? '';
+    if (!path.isAbsolute(p) || !p.startsWith(HOME + path.sep)) continue;
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (st?.isFile() && st.size <= 256 * 1024 && /(\.(sh|bash|zsh|py|js|mjs|cjs|ts)|[\\/][^.\\/]+)$/.test(p)) found.add(p);
+    if (found.size >= 5) break;
+  }
+  return [...found];
 }
 
 export function skillInventory(all: Project[], project?: Project): SkillInventory {
@@ -674,7 +696,8 @@ export function skillInventory(all: Project[], project?: Project): SkillInventor
     } else if ((r.origin === 'user' || r.origin === 'project') && r.path) {
       const root = /^(.*?[\\/]skills[\\/][^\\/]+)/.exec(r.path)?.[1] ?? r.path;
       const hit = settingsRuns.find((c) => c.cmd.includes(root + '/') || c.cmd.includes(root + '\\') || c.cmd.endsWith(root));
-      if (hit) r.active = hit.kind === 'statusLine' ? 'Your Claude Code status line runs a script from its folder' : `Your ${hit.kind} hook in ~/.claude/settings.json runs a script from its folder`;
+      const via = hit?.via ? ` (through ${tidy(hit.via)})` : '';
+      if (hit) r.active = hit.kind === 'statusLine' ? `Your Claude Code status line${via} runs a script from its folder` : `Your ${hit.kind} hook in ~/.claude/settings.json${via} runs a script from its folder`;
     }
   }
 

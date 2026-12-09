@@ -163,12 +163,12 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
     const route = `${req.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/config':
-        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal });
+        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null });
       case 'POST /api/settings': {
         const body = await readJsonBody(req);
         if (body.terminal !== undefined && body.terminal !== null && !terminalApps().some((t) => t.id === body.terminal && t.installed)) throw new HttpError(400, 'unknown terminal');
         const next = saveSettings({ terminal: body.terminal ?? undefined });
-        return json(res, { terminal: pickTerminal(next.terminal), terminalSet: next.terminal });
+        return json(res, { terminal: pickTerminal(next.terminal), terminalSet: next.terminal ?? null });
       }
       case 'POST /api/ping':
         return json(res, { ok: true });

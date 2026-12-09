@@ -1,6 +1,6 @@
 {
   "name": "@walshard/airecall",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "description": "AI Recall: find, inspect, resume and summarize every AI coding-tool project (Claude Code, Copilot, Codex, Gemini CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline) — local only, queryable by AI agents.",
   "keywords": [
     "claude-code",

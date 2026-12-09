@@ -351,3 +351,21 @@ test('always on: your status line runs a skill folder; skills Claude Code says w
   fs.rmSync(path.join(home, '.claude', 'settings.json'));
   fs.rmSync(path.join(home, '.claude', 'projects', proj.replace(/[^a-zA-Z0-9]/g, '-'), 's2.jsonl'));
 });
+
+test('always on: a status line wrapper script that runs a skill folder counts too (one level, no links)', async () => {
+  skill(path.join(home, '.claude', 'skills'), 'badge', 'Status line badge');
+  w('.claude/statusline.sh', '#!/bin/bash\ninput=$(cat)\nbadges=$(bash "$HOME/.claude/skills/badge/hooks/line.sh")\nprintf "%s" "$badges"\n');
+  w('.claude/settings.json', JSON.stringify({ statusLine: { type: 'command', command: 'bash "$HOME/.claude/statusline.sh"', refreshInterval: 30 } }));
+  const cmds = sk.settingsCommands(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')));
+  assert.equal(cmds.length, 2);
+  assert.equal(cmds[1]!.via, path.join(home, '.claude', 'statusline.sh'));
+  let inv = sk.skillInventory(withHistory((await scanAll()).projects));
+  const row = () => inv.skills.find((r) => r.name === 'badge' && !r.projectPath)!;
+  assert.match(row().active ?? '', /status line \(through ~\/\.claude\/statusline\.sh\)/);
+  // a link is not followed
+  fs.renameSync(path.join(home, '.claude', 'statusline.sh'), path.join(home, 'real.sh'));
+  fs.symlinkSync(path.join(home, 'real.sh'), path.join(home, '.claude', 'statusline.sh'));
+  inv = sk.skillInventory(withHistory((await scanAll()).projects));
+  assert.equal(row().active, undefined);
+  for (const f of ['.claude/settings.json', '.claude/statusline.sh', 'real.sh']) fs.rmSync(path.join(home, f));
+});
