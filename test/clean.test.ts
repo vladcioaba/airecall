@@ -344,3 +344,40 @@ test('Copilot session without events.jsonl is still deleted and stays gone', asy
   ({ p } = await find(copProj));
   assert.equal(p, undefined, 'stays gone after Delete for good');
 });
+
+test('symlinked Claude project folder: Delete moves the link itself, leaving synced target untouched even on Delete for good', async () => {
+  const linkProj = path.join(home, 'Work', 'SyncedClaude');
+  fs.mkdirSync(linkProj, { recursive: true });
+  const target = path.join(home, 'SyncedTarget');
+  const mem = w(path.join(target, 'memory', 'MEMORY.md'), '- [Synced](s.md) — kept\n');
+  const S = 'aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa';
+  const sess = w(path.join(target, `${S}.jsonl`), jsonl([
+    { type: 'user', cwd: linkProj, sessionId: S, timestamp: at(0), message: { role: 'user', content: 'synced task' } },
+    { type: 'ai-title', aiTitle: 'Synced' },
+  ]));
+  old(sess);
+  const link = path.join(home, '.claude', 'projects', enc(linkProj));
+  fs.symlinkSync(target, link);
+
+  let { scan, p } = await find(linkProj);
+  assert.ok(p && p.memory.length === 1 && p.sessions.some((s) => s.id === S));
+  const plan = cl.planClean(scan.projects, p);
+  assert.ok(plan.items.some((x) => x.key === 'h:claude-folder'), 'symlinked Claude folder offered in plan');
+
+  const rec = cl.runClean(scan.projects, p, plan.items.map((x) => x.key));
+  assert.ok(!fs.lstatSync(link, { throwIfNoEntry: false }), 'symlink removed from ~/.claude/projects');
+  assert.ok(has(mem), 'synced memory target untouched');
+  ({ p } = await find(linkProj));
+  assert.equal(p, undefined, 'project leaves the list after Delete');
+
+  cl.undoClean(rec.id);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'symlink restored');
+  ({ scan, p } = await find(linkProj));
+  assert.ok(p && p.memory.length === 1);
+
+  const rec2 = cl.runClean(scan.projects, p, cl.planClean(scan.projects, p).items.map((x) => x.key));
+  await cl.purgeClean(rec2.id);
+  assert.ok(has(mem), 'synced memory target stays untouched after Delete for good');
+  ({ p } = await find(linkProj));
+  assert.equal(p, undefined, 'stays gone after Delete for good');
+});

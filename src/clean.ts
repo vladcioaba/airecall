@@ -284,7 +284,7 @@ function qwenDirsOf(p: Project): string[] {
   return [...new Set(p.sessions.filter((s) => s.tool === 'qwen' && s.file).map((s) => path.dirname(path.dirname(s.file!))))].filter((d) => inside(d, path.join(R.qwen(), 'projects')) && isDir(d));
 }
 
-/** Claude Code's per-folder directories (~/.claude/projects/<encoded>) holding this project's sessions or memory, including alternate spellings. */
+/** Claude Code's per-folder directories (~/.claude/projects/<encoded>) holding this project's sessions or memory, including alternate spellings and links. */
 function claudeDirsOf(p: Project): string[] {
   const base = path.resolve(R.claudeProjects());
   const raw = [
@@ -292,7 +292,7 @@ function claudeDirsOf(p: Project): string[] {
     ...p.sessions.filter((s) => s.tool === 'claude' && s.file && !s.archived).map((s) => path.dirname(s.file!)),
     ...p.memory.filter((m) => m.tool === 'claude' && m.path).map((m) => path.dirname(path.dirname(m.path))),
   ];
-  return [...new Set(raw.map((d) => path.resolve(d)))].filter((d) => path.dirname(d) === base && !!fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory());
+  return [...new Set(raw.map((d) => path.resolve(d)))].filter((d) => path.dirname(d) === base && isDir(d));
 }
 
 /**
