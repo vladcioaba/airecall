@@ -67,8 +67,8 @@ export async function scanCodex(): Promise<Contribution[]> {
       }
       if (p.type === 'message' && p.role === 'user') {
         const text = Array.isArray(p.content) ? p.content.map((c: any) => c?.text ?? '').join(' ') : '';
-        // Codex's own context (<environment_context>, <user_instructions>, AGENTS.md text) is not a prompt
-        if (text && !/^\s*(<[\w-]+>|# AGENTS\.md instructions for )/.test(text)) {
+        // Codex's own context (<environment_context>, <user_instructions>, <permissions instructions>, AGENTS.md text) is not a prompt
+        if (text && !/^\s*(<[\w-]+(?:\s+[\w-]+)?>|# AGENTS\.md instructions for )/.test(text)) {
           s.userMessages!++;
           turns.onPrompt(text, ts);
           if (!s.firstPrompt) s.firstPrompt = oneLine(redact(text), 200);

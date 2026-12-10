@@ -241,6 +241,7 @@ function renderDetail() {
           <div class="menu-list right" role="menu" hidden>
             ${state.pick && projectResume(p) ? '<button class="menu-item" role="menuitem" data-act="copy-resume">Copy resume command</button>' : ''}
             <button class="menu-item" role="menuitem" data-act="move" title="Move this project to another folder: its Claude Code sessions and memory, and the folder itself if you want. Shows what will change first; Undo puts it back.">Move to…</button>
+            ${p.sessions.some((s) => !s.archived && state.cleanable?.includes(s.tool)) ? '<button class="menu-item" role="menuitem" data-act="archive" title="Take conversations out of their tools into the archive: a readable copy and the exact files. AI Recall keeps listing them; Put back makes them resumable again.">Archive conversations…</button>' : ''}
             <button class="menu-item" role="menuitem" data-act="clean" title="Delete sessions (all or some), agent folders in the project (.claude, .codex…) and what the AI tools keep about this folder in your home folder. Shows everything first; Undo puts it back.">Clean up…</button>
             ${p.tools.length > 1 ? p.tools.map((t) => `<button class="menu-item" role="menuitem" data-act="clean" data-tool="${esc(t)}" title="Delete only ${esc(TOOL_LABEL[t] ?? t)}'s sessions and what it keeps about this folder in your home folder. The project folder and the other tools are left alone. Shows everything first; Undo puts it back."><span>Delete ${esc(TOOL_LABEL[t] ?? t)} data…</span></button>`).join('') : ''}
           </div>
@@ -406,7 +407,7 @@ function sessionsPane(p) {
                   ? state.pick
                     ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume here</button>`
                     : `<button class="btn small" data-act="copy" data-text="${esc(resumeCmd(p, s))}">Copy resume</button>`
-                  : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}${delBtn(s)}</td>
+                  : ''}${s.archived && s.archive ? `<span class="tag" title="${esc(s.archive)}">archived</span> <button class="btn small" data-act="ar-read" data-dir="${esc(s.archive)}" title="Read the archived conversation">Read</button> <button class="btn small" data-act="ar-restore" data-dir="${esc(s.archive)}" title="Copy it back into ${esc(TOOL_LABEL[s.tool] ?? s.tool)}, so you can resume it again">Put back</button>` : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}${delBtn(s)}</td>
               </tr>`;
             })
             .join('')}
@@ -1092,6 +1093,7 @@ $('#stats-btn').addEventListener('click', () => showStats());
 $('#health-btn').addEventListener('click', () => showHealth());
 $('#skills-btn').addEventListener('click', () => showSkills());
 $('#bin-btn').addEventListener('click', () => showBin());
+$('#archive-btn').addEventListener('click', () => showArchive());
 $('#chips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip');
   if (!b) return;
@@ -1146,6 +1148,15 @@ $('#detail').addEventListener('click', async (e) => {
       break;
     case 'del-session':
       deleteSession(p, b.dataset.tool, b.dataset.session, b);
+      break;
+    case 'archive':
+      showArchiveSessions(p);
+      break;
+    case 'ar-read':
+      readArchived(b.dataset.dir);
+      break;
+    case 'ar-restore':
+      archiveRestore(b.dataset.dir, b);
       break;
     case 'ho-go':
       launch({ action: 'handoff', id: p.id, sessionId: b.dataset.session || undefined, tool: b.dataset.tool, where: b.dataset.where }, TOOL_LABEL[b.dataset.tool] ?? b.dataset.tool);
@@ -1254,6 +1265,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'h' && !e.metaKey && !e.ctrlKey) showHealth();
   else if (e.key === 'k' && !e.metaKey && !e.ctrlKey) showSkills();
   else if (e.key === 'b' && !e.metaKey && !e.ctrlKey) showBin();
+  else if (e.key === 'a' && !e.metaKey && !e.ctrlKey) showArchive();
   else if (e.key === 'u' && !e.metaKey && !e.ctrlKey && state.lastBinned) cleanUndo(state.lastBinned); // cleared once it worked: u again retries
   else if (e.key === '?') showMore();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1555,6 +1567,8 @@ function renderCleanPlan(pl, recent) {
     ${pl.exists ? sec('project', 'In the project folder', 'No agent folders or files in it.') : ''}
     ${sec('home', 'In your home folder', '')}
     <ul class="mv-notes small">${pl.notCleaned.map((x) => `<li class="muted">${esc(x)}</li>`).join('')}</ul>
+    ${pl.items.some((x) => x.group === 'session' && x.shown.length) ? `<label class="mv-row cl-keep"><input type="checkbox" id="cl-keep"><span><span class="cl-line"><b>Keep a copy of the conversations</b></span><span class="s-sub">in the archive (${esc(state.archiveDir)}): a readable .md and the exact files, so you can read them or put them back even after the recycle bin is emptied</span></span></label>` : ''}
+    <p id="cl-warn" class="small warn-text" hidden></p>
     ${pl.items.length ? '<div class="modal-actions"><span id="cl-count" class="muted small"></span><button class="btn danger" data-act="cl-go">Delete</button></div>' : ''}
     ${recent.length ? `<h3 class="section-title">In the recycle bin <button class="btn small" data-act="bin">Open the bin</button></h3>${recent.map((c) => `<div class="mv-row"><span>${esc(new Date(c.at).toLocaleString())} <span class="muted small">(${esc(cleanWhat(c))})</span></span>${c.undone ? '<span class="muted small">restored</span>' : `<button class="btn small" data-act="cl-undo" data-id="${esc(c.id)}">Restore</button>`}</div>`).join('')}` : ''}`;
   cleanCount();
@@ -1591,6 +1605,17 @@ function cleanCount() {
   const size = on.reduce((t, x) => t + (state.clean.plan.items.find((i) => i.key === x.value)?.bytes ?? 0), 0);
   c.textContent = on.length ? `Deletes ${cleanWhat({ sessions: n('session'), project: n('project'), home: n('home'), bytes: size })}` : 'Nothing selected';
   $('[data-act="cl-go"]').disabled = !on.length;
+  // what the conversations' text becomes: the bin keeps it until Delete for good, a kept copy keeps it after
+  const conv = on.filter((x) => x.dataset.group === 'session' && state.clean.plan.items.find((i) => i.key === x.value)?.shown.length);
+  const w = $('#cl-warn');
+  if (w) {
+    const keep = $('#cl-keep')?.checked;
+    const cb = conv.reduce((t, x) => t + (state.clean.plan.items.find((i) => i.key === x.value)?.bytes ?? 0), 0);
+    w.hidden = !conv.length;
+    w.textContent = !conv.length ? '' : keep
+      ? `${conv.length} conversation${conv.length === 1 ? '' : 's'} (${bytes(cb)}) go to the recycle bin, and a copy stays in the archive.`
+      : `${conv.length} conversation${conv.length === 1 ? '' : 's'} (${bytes(cb)}) go to the recycle bin. Restore brings them back; after Delete for good they can't be read or resumed. Tick "Keep a copy" to keep them anyway.`;
+  }
 }
 
 /** A home folder that holds a tool's sessions goes only with all of them. */
@@ -1605,7 +1630,8 @@ async function cleanGo(b) {
   const items = [...document.querySelectorAll('.cl-i:checked')].map((x) => x.value);
   b.disabled = true;
   b.textContent = 'Deleting…';
-  const r = await api('/api/clean', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: state.clean.id, items }) }).catch(() => null);
+  const keep = !!$('#cl-keep')?.checked;
+  const r = await api('/api/clean', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: state.clean.id, items, keep }) }).catch(() => null);
   if (!r?.ok) {
     b.disabled = false;
     b.textContent = 'Delete';
@@ -1615,9 +1641,10 @@ async function cleanGo(b) {
   openModal(`
     <header class="modal-head"><h2 id="modal-title">${state.clean.exists ? 'Cleaned up' : 'Deleted'} ${esc(state.clean.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
     <p>Moved to the recycle bin: ${esc(cleanWhat(d))}.${d.projectId ? '' : ' Nothing is left of it, so it is gone from the list.'}</p>
+    ${d.kept ? `<p class="small">A copy of ${d.kept.count} conversation${d.kept.count === 1 ? '' : 's'} is in the <a href="#" data-act="archive-open">archive</a> (<code>${esc(d.kept.archive)}</code>).${d.kept.skipped?.length ? ` Not copied: ${esc(d.kept.skipped.join('; '))}` : ''}</p>` : ''}
     ${d.projectId && d.still?.length ? `<p class="small">Still in the list because of what is left:</p><ul class="small">${d.still.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join('')}${d.still.length > 12 ? `<li class="muted">…and ${d.still.length - 12} more</li>` : ''}</ul>` : ''}
     <p class="muted small">Restore puts it back. <b>Delete for good</b> (here or in the <a href="#" data-act="bin">recycle bin</a>) frees the space${d.pending ? ` and has its tool delete ${d.pending} conversation${d.pending === 1 ? '' : 's'}` : ''}: that can't be undone.</p>
-    <div class="modal-actions"><button class="btn" data-act="cl-undo" data-id="${esc(d.id)}">Restore</button><button class="btn danger" data-act="cl-purge" data-id="${esc(d.id)}">Delete for good</button><button class="btn primary" data-act="close-modal">Done</button></div>`);
+    <div class="modal-actions"><button class="btn" data-act="cl-undo" data-id="${esc(d.id)}">Restore</button><button class="btn danger" data-act="cl-purge" data-id="${esc(d.id)}" data-conv="${d.kept ? 0 : d.sessions}">Delete for good</button><button class="btn primary" data-act="close-modal">Done</button></div>`);
   await load(true);
   if (d.projectId) select(d.projectId);
   else cleared(state.clean.name);
@@ -1652,7 +1679,8 @@ async function cleanPurge(id, b) {
   // two clicks, no browser dialog: the first one asks
   if (b.dataset.armed !== '1') {
     b.dataset.armed = '1';
-    b.textContent = 'Click again: this cannot be undone';
+    const n = Number(b.dataset.conv) || 0;
+    b.textContent = n ? `Click again: ${n} conversation${n === 1 ? '' : 's'} gone for good` : 'Click again: this cannot be undone';
     return;
   }
   b.disabled = true;
@@ -1702,13 +1730,14 @@ async function renderBin() {
   if (!r?.ok) return (box.innerHTML = `<p class="bad-text small">${esc(r ? (await errText(r)) || r.status : 'AI Recall is not running')}</p>`);
   const d = await r.json();
   state.binAll = [...d.items.map((c) => c.id), ...(d.restored ?? [])];
+  state.binUnsaved = d.items.reduce((t, c) => t + Math.max(0, c.sessions - (c.saved ?? 0)), 0);
   box.innerHTML = d.items.length ? `
     ${d.items.map((c) => `
       <div class="mv-row bin-row">
         <span><b>${esc(c.shown)}</b> <span class="muted small">${esc(new Date(c.at).toLocaleString())}</span>
-          <span class="s-sub">${esc(cleanWhat(c))}${c.pending ? ` · ${c.pending} conversation${c.pending === 1 ? '' : 's'} its tool deletes on Delete for good` : ''}</span>
+          <span class="s-sub">${esc(cleanWhat(c))}${c.pending ? ` · ${c.pending} conversation${c.pending === 1 ? '' : 's'} its tool deletes on Delete for good` : ''}${c.sessions ? ` · ${c.saved >= c.sessions ? 'conversations saved in the archive' : c.saved ? `${c.saved} of ${c.sessions} conversations saved in the archive` : 'conversations not saved anywhere else'}` : ''}</span>
           <span class="s-sub">${esc(trunc((c.labels ?? []).join(' · '), 220))}</span></span>
-        <span class="bin-btns"><button class="btn small" data-act="cl-undo" data-id="${esc(c.id)}">Restore</button><button class="btn small danger" data-act="cl-purge" data-id="${esc(c.id)}">Delete for good</button></span>
+        <span class="bin-btns"><button class="btn small" data-act="cl-undo" data-id="${esc(c.id)}">Restore</button>${c.sessions > (c.saved ?? 0) ? `<button class="btn small" data-act="bin-save" data-id="${esc(c.id)}" title="Copy its conversations to the archive (a readable .md and the exact files) before you delete it for good">Save conversations</button>` : ''}<button class="btn small danger" data-act="cl-purge" data-id="${esc(c.id)}" data-conv="${Math.max(0, c.sessions - (c.saved ?? 0))}">Delete for good</button></span>
       </div>`).join('')}
     <div class="modal-actions"><span class="muted small">${d.items.length} in the bin</span><button class="btn danger" data-act="bin-empty">Empty recycle bin</button></div>`
     : `<p class="muted small">The recycle bin is empty.</p>${d.restored?.length ? '<div class="modal-actions"><button class="btn small" data-act="bin-empty">Clear restored backups</button></div>' : ''}`;
@@ -1717,7 +1746,7 @@ async function renderBin() {
 async function emptyBin(b) {
   if (b.dataset.armed !== '1') {
     b.dataset.armed = '1';
-    b.textContent = 'Click again: none of it can be undone';
+    b.textContent = state.binUnsaved ? `Click again: ${state.binUnsaved} conversation${state.binUnsaved === 1 ? '' : 's'} gone for good, none of it can be undone` : 'Click again: none of it can be undone';
     return;
   }
   b.disabled = true;
@@ -1730,6 +1759,152 @@ async function emptyBin(b) {
   await renderBin();
   toast(failed.length ? `Some stayed in the bin: ${failed[0]}` : 'Recycle bin emptied');
   load(true);
+}
+
+// ---------- Archive: conversations kept outside the AI tools (readable .md + the exact files) ----------
+const jpost = (url, body) => api(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+
+function showArchive() {
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Archive</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="muted small">Conversations kept outside the AI tools: by <b>Archive conversations…</b> (in a project's ⋯ menu), <b>Keep a copy</b> when deleting, or <b>Save conversations</b> in the <a href="#" data-act="bin">recycle bin</a>. Each has a readable copy (text that looks like a key, token or password hidden) and the exact files: <b>Put back</b> copies them into the tool again, so you can resume.</p>
+    <div id="ar-list"><p class="muted small">Loading…</p></div>`);
+  renderArchive();
+}
+
+async function renderArchive() {
+  const r = await api('/api/archive').catch(() => null);
+  const box = $('#ar-list');
+  if (!box) return;
+  if (!r?.ok) return (box.innerHTML = `<p class="bad-text small">${esc(r ? (await errText(r)) || r.status : 'AI Recall is not running')}</p>`);
+  const d = await r.json();
+  state.archiveDir = d.dir;
+  const when = (x) => (x.end || x.start ? new Date(x.end ?? x.start).toLocaleDateString() : '');
+  const how = { archive: 'archived', copy: 'copy kept when deleting', bin: 'saved from the recycle bin' };
+  box.innerHTML = `
+    <div class="ar-folder"><span class="muted small">Folder</span> <input id="ar-dir" class="mono" value="${esc(d.dir)}" spellcheck="false" aria-label="Archive folder">
+      <button class="btn small" data-act="ar-folder">Use this folder</button>${d.isDefault ? '' : '<button class="btn small" data-act="ar-folder" data-reset="1">Default</button>'}</div>
+    <p class="muted small">New archives go there; ones already archived stay where they are. A synced or backup folder works too.</p>
+    ${d.warning ? `<p class="small warn-text">${esc(d.warning)}</p>` : ''}
+    ${d.items.length ? d.items.map((x) => `
+      <div class="mv-row bin-row">
+        <span><span class="cl-line"><span class="badge ${esc(x.tool)}">${esc(TOOL_LABEL[x.tool] ?? x.tool)}</span> <b>${esc(trunc(x.title ?? x.id, 80))}</b> <span class="muted small">${esc([when(x), bytes(x.bytes)].filter(Boolean).join(' · '))}</span></span>
+          <span class="s-sub mono">${esc(x.shown)}</span>
+          <span class="s-sub">${esc(how[x.how] ?? '')} ${esc(new Date(x.archivedAt).toLocaleString())}${x.inTool ? ` · also in ${esc(TOOL_LABEL[x.tool] ?? x.tool)}` : ''}</span></span>
+        <span class="bin-btns"><button class="btn small" data-act="ar-read" data-dir="${esc(x.dir)}">Read</button><button class="btn small" data-act="ar-reveal" data-dir="${esc(x.dir)}" title="Show its folder">Folder</button>${x.inTool ? '' : `<button class="btn small" data-act="ar-restore" data-dir="${esc(x.dir)}" title="Copy it back into ${esc(TOOL_LABEL[x.tool] ?? x.tool)}, so you can resume it again">Put back</button>`}<button class="btn small danger" data-act="ar-delete" data-dir="${esc(x.dir)}">Delete</button></span>
+      </div>`).join('') + `<p class="muted small">${d.items.length} archived</p>` : '<p class="muted small">Nothing archived yet.</p>'}`;
+}
+
+async function archiveFolder(dir) {
+  const r = await jpost('/api/archive/folder', { dir });
+  if (!r?.ok) return toast(r ? `Folder not changed: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  const d = await r.json();
+  state.archiveDir = d.dir;
+  toast(d.warning ? 'Archive folder set. Read the warning under it.' : `New archives go to ${d.dir}`);
+  renderArchive();
+}
+
+async function readArchived(dir) {
+  const r = await jpost('/api/archive/read', { dir });
+  if (!r?.ok) return toast(r ? `Can't read it: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  const d = await r.json();
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Archived conversation</h2><span><button class="btn small" data-act="archive-open">Archive</button> <button class="btn small" data-act="close-modal">Close</button></span></header>
+    <div class="card md ar-md">${md(d.markdown)}</div>`);
+}
+
+async function archiveRestore(dir, b) {
+  if (b) b.disabled = true;
+  const r = await jpost('/api/archive/restore', { dir });
+  if (b) b.disabled = false;
+  if (!r?.ok) return toast(r ? `Not put back: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  const d = await r.json();
+  toast(d.kept ? `Put back ${d.restored} file${d.restored === 1 ? '' : 's'}; kept the archive copy: ${d.skipped.join('; ')}` : 'Put back: you can resume it again');
+  if ($('#ar-list')) renderArchive();
+  await load(true);
+}
+
+async function archiveDelete(dir, b) {
+  if (b.dataset.armed !== '1') {
+    b.dataset.armed = '1';
+    b.textContent = 'Click again: the archived copy is gone for good';
+    return;
+  }
+  b.disabled = true;
+  const r = await jpost('/api/archive/delete', { dir });
+  if (!r?.ok) {
+    b.disabled = false;
+    b.dataset.armed = '';
+    b.textContent = 'Delete';
+    return toast(r ? `Not deleted: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  toast('Archived copy deleted');
+  renderArchive();
+  load(true);
+}
+
+async function binSave(id, b) {
+  b.disabled = true;
+  b.textContent = 'Saving…';
+  const r = await jpost('/api/archive/from-bin', { id });
+  if (!r?.ok) {
+    b.disabled = false;
+    b.textContent = 'Save conversations';
+    return toast(r ? `Not saved: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  const d = await r.json();
+  toast(`Saved ${d.count} conversation${d.count === 1 ? '' : 's'} to the archive (${d.archive})${d.skipped?.length ? `; not saved: ${d.skipped.join('; ')}` : ''}`);
+  renderBin();
+}
+
+/** Archive conversations…: pick a project's conversations to take out of their tools into the archive. */
+async function showArchiveSessions(p) {
+  state.arch = { id: p.id, name: p.name, plan: null };
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Archive conversations of ${esc(p.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="muted small">Each conversation you pick leaves its tool (so its resume list is shorter) and goes to the archive (<code>${esc(state.archiveDir)}</code>): a readable .md and the exact files. AI Recall keeps listing it as archived, with its numbers; <b>Put back</b> makes it resumable again. Antigravity CLI conversations are only copied (agy keeps its own).</p>
+    <div id="ar-plan"><p class="muted small">Checking…</p></div>`);
+  const r = await jpost('/api/clean/plan', { id: p.id });
+  if (!r?.ok) return ($('#ar-plan').innerHTML = `<p class="bad-text small">${esc(r ? (await errText(r)) || r.status : 'AI Recall is not running')}</p>`);
+  const d = await r.json();
+  const xs = d.plan.items.filter((x) => x.group === 'session' && x.shown.length);
+  state.arch.plan = xs;
+  const when = (x) => (x.end || x.start ? new Date(x.end ?? x.start).toLocaleDateString() : '');
+  $('#ar-plan').innerHTML = xs.length ? `
+    <h3 class="section-title">Conversations <span class="muted">${xs.length}</span>${xs.length > 1 ? ' <button class="btn small" data-act="ar-all">All / none</button>' : ''}</h3>
+    <div class="mv-sec">${xs.map((x) => `
+      <label class="mv-row"><input type="checkbox" class="ar-i" value="${esc(x.key)}" ${x.blocked ? 'disabled' : 'checked'}>
+        <span><span class="cl-line"><span class="badge ${esc(x.tool)}">${esc(TOOL_LABEL[x.tool] ?? x.tool)}</span> <b>${esc(trunc(x.label, 90))}</b> <span class="muted small">${esc([when(x), x.bytes ? bytes(x.bytes) : ''].filter(Boolean).join(' · '))}</span>${x.blocked ? ` <span class="tag t-remove">${esc(x.blocked)}</span>` : ''}</span></span></label>`).join('')}</div>
+    <div class="modal-actions"><span id="ar-count" class="muted small"></span><button class="btn primary" data-act="ar-go">Archive</button></div>`
+    : '<p class="muted small">No conversations here that AI Recall can archive (the tool already deleted them, or keeps them in its own database).</p>';
+  archiveCount();
+}
+
+function archiveCount() {
+  const on = [...document.querySelectorAll('.ar-i:checked')];
+  const c = $('#ar-count');
+  if (!c) return;
+  const size = on.reduce((t, x) => t + (state.arch?.plan?.find((i) => i.key === x.value)?.bytes ?? 0), 0);
+  c.textContent = on.length ? `${on.length} conversation${on.length === 1 ? '' : 's'} (${bytes(size)})` : 'Nothing selected';
+  $('[data-act="ar-go"]').disabled = !on.length;
+}
+
+async function archiveGo(b) {
+  const items = [...document.querySelectorAll('.ar-i:checked')].map((x) => x.value);
+  if (!items.length || !state.arch) return;
+  b.disabled = true;
+  b.textContent = 'Archiving…';
+  const r = await jpost('/api/archive', { id: state.arch.id, items });
+  if (!r?.ok) {
+    b.disabled = false;
+    b.textContent = 'Archive';
+    return toast(r ? `Nothing archived: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  const d = await r.json();
+  closeModal();
+  toast(`Archived ${d.count} conversation${d.count === 1 ? '' : 's'} to ${d.archive}${d.skipped?.length ? `; left alone: ${d.skipped.join('; ')}` : ''}. a opens the archive`);
+  await load(true);
+  if (d.projectId) select(d.projectId);
 }
 
 // ---------- Summarize: an AI tool reads `airecall history` for a date range ----------
@@ -1860,6 +2035,7 @@ async function initPick() {
     state.pick = !!cfg.pick;
     state.platform = cfg.platform;
     state.cleanable = Array.isArray(cfg.cleanable) ? cfg.cleanable : [];
+    state.archiveDir = typeof cfg.archiveDir === 'string' ? cfg.archiveDir : '~/.airecall/archive';
     if (typeof cfg.version === 'string') {
       $('#ver').textContent = 'v' + cfg.version;
       document.title = `AI Recall v${cfg.version}`;
@@ -1932,6 +2108,8 @@ $('#modal').addEventListener('change', (e) => {
     cleanLink(e.target);
     return cleanCount();
   }
+  if (e.target.matches('#cl-keep')) return cleanCount();
+  if (e.target.matches('.ar-i')) return archiveCount();
   if (e.target.matches('#sum-from, #sum-to')) {
     document.querySelectorAll('[data-act="sum-preset"]').forEach((c) => c.setAttribute('aria-pressed', 'false'));
     loadSummary();
@@ -1958,6 +2136,29 @@ $('#modal').addEventListener('click', async (e) => {
       return showBin();
     case 'bin-empty':
       return emptyBin(b);
+    case 'bin-save':
+      return binSave(b.dataset.id, b);
+    case 'archive-open':
+      e.preventDefault();
+      return showArchive();
+    case 'ar-read':
+      return readArchived(b.dataset.dir);
+    case 'ar-restore':
+      return archiveRestore(b.dataset.dir, b);
+    case 'ar-delete':
+      return archiveDelete(b.dataset.dir, b);
+    case 'ar-reveal':
+      return api('/api/archive/reveal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir: b.dataset.dir }) }).catch(() => null);
+    case 'ar-folder':
+      return archiveFolder(b.dataset.reset === '1' ? null : $('#ar-dir').value);
+    case 'ar-go':
+      return archiveGo(b);
+    case 'ar-all': {
+      const boxes = [...document.querySelectorAll('.ar-i:not(:disabled)')];
+      const on = !boxes.every((x) => x.checked);
+      boxes.forEach((x) => (x.checked = on));
+      return archiveCount();
+    }
     case 'cl-undo':
       return cleanUndo(b.dataset.id, b);
     case 'cl-purge':

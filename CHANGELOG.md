@@ -1,0 +1,105 @@
+# Changelog
+
+Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
+and tagged `vX.Y.Z` here.
+
+## 0.1.26 (2026-12-10)
+
+- **Archive**: keep conversations outside the AI tools, readable and ready to put back. *Archive
+  conversations…* takes a project's conversations out of their tools (shorter resume lists); each gets a
+  readable `transcript.md` (secrets hidden) and its exact files. They stay listed as *archived*, with
+  **Read** and **Put back** (resumable again). Default folder `~/.airecall/archive`, or pick your own
+  (warns inside a git repository that doesn't ignore it). CLI: `airecall archive`, `unarchive`.
+- **Delete → Keep a copy** of the conversations in the archive; Delete warns how many conversations it
+  would lose. The recycle bin can **Save conversations** before *Delete for good*.
+- `airecall transcript <session-id>`: a conversation as markdown (Claude Code, Codex, Copilot CLI).
+- **MCP server** (`airecall mcp`): read-only stdio server for Claude Desktop, Claude Code, Cursor,
+  VS Code, Windsurf: list_projects, get_project, search_history, get_history, get_stats, get_health,
+  get_timesheet, list_skills, get_session_trace, get_transcript. `server.json` for the MCP Registry.
+- A Claude Code project folder that is a link (synced elsewhere): Delete removes only the link.
+- Copilot CLI sessions without `events.jsonl` can be deleted again; symlinked Claude Code project
+  folders can be deleted.
+- `npm run build` works on Windows; CI on Linux, macOS and Windows; `SECURITY.md`, `llms.txt`.
+
+## 0.1.25 (2026-12-10)
+
+- A deleted project's folder matches every spelling of its path (drive-letter case, `~\`, links);
+  archived Codex sessions are cleaned up; symlink guards.
+
+## 0.1.24 (2026-12-10)
+
+- Delete removes every spelling of a project's folder, so deleted projects don't come back on refresh.
+
+## 0.1.23 (2026-12-10)
+
+- **Recycle bin**: everything deleted goes there first; Restore, or Delete for good. Per-session
+  **Delete**. One write lock for every change, across windows and commands. Hardening pass.
+
+## 0.1.22 (2026-12-09)
+
+- Reads Antigravity CLI (`agy`) conversations.
+
+## 0.1.21 (2026-12-09)
+
+- Skills: a status line wrapper script counts as "always on".
+
+## 0.1.20 (2026-12-09)
+
+- **Open ▾** menu (Folder, Terminal, VS Code), terminal choice, tidier project header.
+
+## 0.1.19 (2026-12-09)
+
+- **Clean up**, **Recover** (a moved or renamed folder) and **Delete**; Windows folder reveal.
+
+## 0.1.18 (2026-12-04)
+
+- **Move to…**: move a project's sessions, memory and folder, with undo. New window starts a session.
+
+## 0.1.17 (2026-12-04)
+
+- Skill management and a Skills tab for every tool.
+
+## 0.1.16 (2026-12-02)
+
+- Only installed CLIs are offered; folder dialog and quoted paths fixed on Windows.
+
+## 0.1.15 (2026-12-02)
+
+- Picker says when it has stopped and shows real error reasons.
+
+## 0.1.14 (2026-12-02)
+
+- npm package renamed to `@walshard/airecall`.
+
+## 0.1.13 (2026-12-02)
+
+- New name: **AI Recall**, folder icon, repository `vladcioaba/airecall`.
+
+## 0.1.12 / 0.1.10 (2026-12-02)
+
+- **Agent observability**: health, issues, timeline, alerts, timesheet, export, ask. More page, cost
+  fixes, PowerShell setup.
+
+## 0.1.9 (2026-12-02)
+
+- History by date range, for people and AI agents; `summarize`.
+
+## 0.1.8 (2026-11-29)
+
+- 11 AI coding tools; hand off a project between tools; New project; Discover.
+
+## 0.1.7 (2026-11-29)
+
+- Resume here / New window; 1-hour cache writes priced at 2x.
+
+## 0.1.6 (2026-11-24)
+
+- Last replies per session; single-row stats.
+
+## 0.1.3 – 0.1.5 (2026-11-23 – 24)
+
+- Windows support, session chooser, Windows Terminal button, `version` command.
+
+## 0.1.0 (2026-11-23)
+
+- First release: find, inspect and resume AI agent projects.

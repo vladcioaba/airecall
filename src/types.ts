@@ -30,6 +30,8 @@ export interface Session {
   premiumRequests?: number;
   /** Transcript gone from the agent's dir; known only from airecall's own index. */
   archived?: boolean;
+  /** Its folder in AI Recall's conversation archive (Archive, Keep a copy, Save conversations). Set by the scan, not persisted. */
+  archive?: string;
   file?: string;
   /** Per tool: calls, failures, calls you denied, time to result. */
   toolStats?: Record<string, ToolStat>;

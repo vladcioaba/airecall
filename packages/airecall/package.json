@@ -1,0 +1,54 @@
+{
+  "name": "airecall",
+  "version": "0.1.26",
+  "description": "AI Recall: local dashboard, CLI and read-only MCP server to find, resume, search, hand off and monitor AI coding projects (Claude Code, Codex, Copilot, Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline). Same as @walshard/airecall.",
+  "keywords": [
+    "claude-code",
+    "copilot",
+    "codex",
+    "gemini-cli",
+    "antigravity",
+    "opencode",
+    "cline",
+    "ai-agents",
+    "ai-coding",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "developer-tools",
+    "cli",
+    "dashboard",
+    "session-manager",
+    "agent-observability",
+    "agent-skills",
+    "token-usage",
+    "cost-tracker",
+    "local-first"
+  ],
+  "homepage": "https://github.com/vladcioaba/airecall#readme",
+  "bugs": {
+    "url": "https://github.com/vladcioaba/airecall/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vladcioaba/airecall.git",
+    "directory": "packages/airecall"
+  },
+  "license": "MIT",
+  "author": "Walshard",
+  "type": "module",
+  "bin": {
+    "airecall": "bin.js"
+  },
+  "files": [
+    "bin.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@walshard/airecall": "0.1.26"
+  }
+}

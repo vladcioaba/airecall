@@ -1,0 +1,34 @@
+# AI Recall (airecall)
+
+> Local, read-only overview of every project you used an AI coding tool in: Claude Code, Codex, GitHub Copilot (CLI and VS Code), Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline, Roo Code and Kilo Code. It finds the folders, sessions, memory, prompts, last replies, tokens and cost; resumes or hands off a session; archives, moves or deletes a project's AI data with undo. Zero dependencies, Node 22.13+, nothing leaves the machine.
+
+Install: `npm i -g @walshard/airecall` (or `npx -y @walshard/airecall`). Dashboard: `airecall ui`. Agents use the CLI (any agent with a shell) or the MCP server (`airecall mcp`).
+
+## For agents (CLI, read-only)
+
+- `airecall list --json`: every project folder, with tools, sessions, last activity
+- `airecall history --from YYYY-MM-DD --to YYYY-MM-DD`: per project, sessions, every request, last replies, cost (markdown; `--json`, `--brief`)
+- `airecall history <project> --days 7 --limit 500`: one project
+- `airecall search <words> --period last-week`: where something was discussed
+- `airecall transcript <session-id>`: one conversation as readable markdown (secrets hidden)
+- `airecall stats`, `airecall health`, `airecall timesheet --period this-month`: tokens/cost, agent failures, hours
+- Periods: `7d`, `2w`, `this-week`, `last-month`, `q3`, `2026-11`, `this-year`; dates are local days
+
+## MCP server
+
+- Run: `airecall mcp` (stdio, read-only, zero extra dependencies). Claude Code: `claude mcp add airecall -- airecall mcp`
+- Tools: list_projects, get_project, search_history, get_history, get_stats, get_health, get_timesheet, list_skills, get_session_trace, get_transcript
+- Registry name: io.github.vladcioaba/airecall
+
+## Docs
+
+- [README](https://github.com/vladcioaba/airecall#readme): features, install, every command, security model, data sources
+- [For AI agents](https://github.com/vladcioaba/airecall#for-ai-agents): CLI recipes and the MCP server
+- [Security model](https://github.com/vladcioaba/airecall#security-model): localhost-only server, redaction, what is written where
+- [Agent Skill](https://github.com/vladcioaba/airecall/blob/main/skills/airecall/SKILL.md): drop-in skill file for Claude Code, Codex, Copilot and other Agent Skills clients
+- [Changelog](https://github.com/vladcioaba/airecall/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Data sources](https://github.com/vladcioaba/airecall#data-sources): which files each tool keeps, and where
+- [npm package](https://www.npmjs.com/package/@walshard/airecall)

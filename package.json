@@ -1,17 +1,30 @@
 {
   "name": "@walshard/airecall",
-  "version": "0.1.25",
-  "description": "AI Recall: find, inspect, resume and summarize every AI coding-tool project (Claude Code, Copilot, Codex, Gemini CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline) — local only, queryable by AI agents.",
+  "version": "0.1.26",
+  "mcpName": "io.github.vladcioaba/airecall",
+  "description": "AI Recall: local dashboard, CLI and read-only MCP server to find, resume, search, hand off and monitor AI coding projects (Claude Code, Codex, Copilot, Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline).",
   "keywords": [
     "claude-code",
     "copilot",
     "codex",
+    "gemini-cli",
+    "antigravity",
+    "opencode",
+    "cline",
     "ai-agents",
+    "ai-coding",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
     "developer-tools",
     "cli",
     "dashboard",
     "session-manager",
-    "token-usage"
+    "agent-observability",
+    "agent-skills",
+    "token-usage",
+    "cost-tracker",
+    "local-first"
   ],
   "publishConfig": {
     "access": "public"
@@ -37,13 +50,18 @@
     "README.md",
     "LICENSE",
     "tools.json",
-    "CONTRIBUTING.md"
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "llms.txt",
+    "server.json",
+    "skills/"
   ],
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test \"test/*.test.ts\"",
     "prepack": "npm run build",

@@ -52,3 +52,13 @@ For agent health, report tool calls to a `ToolTracker` (`start(id, name, ts, inp
 `end(id, ts, failed, output)`) and timestamps to an `Activity`, then merge their `result()` into the
 session. Add a test with synthetic data in `test/`, then
 register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it) in `tools.json`.
+
+## Release
+
+1. Bump the version in `package.json`, `server.json` (twice) and `packages/airecall/package.json`
+   (version and its `@walshard/airecall` dependency). `test/release.test.ts` fails if any disagree.
+2. Add the release to `CHANGELOG.md`.
+3. `npm test`, commit, tag `vX.Y.Z`, push.
+4. `npm publish` the main package, then `npm publish` in `packages/airecall` (the short name pins the
+   same version, so it goes second).
+5. MCP Registry (after npm has the version): `mcp-publisher login github`, `mcp-publisher publish`.

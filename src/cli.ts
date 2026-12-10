@@ -26,7 +26,9 @@ import { computeAlerts, computeHealth, parseBudgets, type Alert, type Health } f
 import { buildTrace, canTrace, traceText } from './trace.ts';
 import { exportEvals, exportOtel } from './export.ts';
 import { writeInto } from './handoff.ts';
-import { clean, dayKey, oneLine, tildify } from './util.ts';
+import { HOME, clean, dayKey, oneLine, tildify } from './util.ts';
+
+const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 // colour only when the stream we're writing to is a terminal (set per command in main)
 let useColor = !!process.stdout.isTTY && !process.env.NO_COLOR;
@@ -124,14 +126,18 @@ function helpText(): string {
       ['airecall skills [words] [--unused|--updates|--deprecated|--removable] [--all] [--json]', 'your skills: use, on/off, context cost, updates, what to remove (--all: project skills too)'],
       ['airecall move <from> <to> [--sessions id,…|all] [--memory file,…|all] [--files] [--dry-run]', "move a project's Claude Code sessions and memory (--files: the folder too); backed up first"],
       ['airecall move --list | --undo <id>', 'recent moves; put one back'],
-      ['airecall clean <folder> [--tool T | --items key,…|all] [--yes]', 'delete sessions, agent folders (.claude…) and what the tools keep about a folder; --tool: one tool only, project folder left alone; backed up first'],
-      ['airecall bin | clean --undo <id> | clean --purge <id>', 'the recycle bin: what you deleted; restore one; delete one for good (Antigravity CLI conversations are deleted by agy then)'],
+      ['airecall clean <folder> [--tool T | --items key,…|all] [--keep] [--yes]', 'delete sessions, agent folders (.claude…) and what the tools keep about a folder; --tool: one tool only, project folder left alone; --keep: copy the conversations to the archive first; backed up first'],
+      ['airecall bin | clean --undo <id> | clean --save <id> | clean --purge <id>', 'the recycle bin: what you deleted; restore one; save its conversations to the archive; delete one for good (Antigravity CLI conversations are deleted by agy then)'],
+      ['airecall archive <folder> [--sessions id,…|all] [--yes]', "take a project's conversations out of their tools into the archive (readable .md + exact files); still listed"],
+      ['airecall archive --list [--json] | --dir [path|default] | unarchive <id|folder>', 'archived conversations; where new ones go; put one back so it resumes again'],
+      ['airecall transcript <session-id>', 'a conversation as readable markdown, to stdout (Claude Code, Codex, Copilot CLI)'],
       ['airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]', 'alerts only; exit 1 if any (cron, status line)'],
       ['airecall trace <session-id> [--limit N] [--json]', "a session's model and tool calls: time, cost, failures"],
       ['airecall stats [filter] [--days N] [--json]', 'tokens and cost by tool, model, project, day'],
       ['airecall export [filter] [range] --format evals|otel [--content]', 'eval JSONL or OpenTelemetry traces, to stdout'],
     ]),
     sec('Index & setup', [
+      ['airecall mcp', 'read-only MCP server over stdio (Claude Desktop, Cursor, VS Code, Claude Code)'],
       ['airecall forget <filter|session-id>', "remove sessions from airecall's index"],
       ['airecall purge', `delete the index (${tildify(STORE_FILE)})`],
       ['airecall init zsh|bash|powershell', 'print the optional shell function (below)'],
@@ -232,7 +238,7 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
 async function main(argv: string[]): Promise<void> {
   const [cmd = 'go', ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith('--')));
-  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month', '--sessions', '--memory', '--undo', '--items', '--purge'];
+  const VALUED = ['--port', '--days', '--from', '--to', '--limit', '--tool', '--period', '--format', '--budget-day', '--budget-week', '--budget-month', '--sessions', '--memory', '--undo', '--items', '--purge', '--save'];
   const args = rest.filter((a, i) => !a.startsWith('--') && !VALUED.includes(rest[i - 1]!));
   const opt = (name: string) => {
     const i = rest.indexOf(name);
@@ -560,15 +566,25 @@ async function main(argv: string[]): Promise<void> {
       const cl = await import('./clean.ts');
       const w = (s: string) => process.stdout.write(s + '\n');
       const what = (c: { sessions: number; project: number; home: number; bytes: number }) =>
-        [c.sessions && `${c.sessions} sessions`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`].filter(Boolean).join(', ') + ` (${(c.bytes / 1048576).toFixed(1)} MB)`;
+        [c.sessions && `${c.sessions} sessions`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`].filter(Boolean).join(', ') + ` (${size(c.bytes)})`;
       if (flags.has('--list')) {
         const list = cl.listCleans(5000).filter((c) => !c.undone);
         if (!list.length) return void w(dim('The recycle bin is empty.'));
-        for (const c of list) w(`${c.id}  ${c.shown}  ${dim(what(c) + (c.pending ? `, ${c.pending} conversation${c.pending === 1 ? '' : 's'} its tool deletes on --purge` : ''))}`);
-        return void w(dim('\nrestore: airecall clean --undo <id> · delete for good: airecall clean --purge <id>'));
+        for (const c of list) w(`${c.id}  ${c.shown}  ${dim(what(c) + (c.pending ? `, ${c.pending} conversation${c.pending === 1 ? '' : 's'} its tool deletes on --purge` : '') + (c.sessions ? (c.saved >= c.sessions ? ', conversations saved in the archive' : ', conversations not saved anywhere else') : ''))}`);
+        return void w(dim('\nrestore: airecall clean --undo <id> · keep its conversations: airecall clean --save <id> · delete for good: airecall clean --purge <id>'));
       }
-      const undo = opt('--undo'), purgeId = opt('--purge');
+      const undo = opt('--undo'), purgeId = opt('--purge'), saveId = opt('--save');
       try {
+        if (saveId !== undefined) {
+          const { archiveFromBin } = await import('./archive.ts');
+          const binPath = cl.listCleans(5000).find((c) => c.id === saveId)?.path;
+          const scan = binPath ? await scanAll() : undefined;
+          const proj = scan && binPath ? scan.projects.find((x) => x.path === binPath) : undefined;
+          const r = await archiveFromBin(saveId, proj ? scan!.history.get(proj.id) : undefined);
+          w(`Saved ${r.items.length} conversation${r.items.length === 1 ? '' : 's'} to ${tildify(r.archive)}`);
+          for (const s of r.skipped) w(dim(`  not saved: ${s}`));
+          return;
+        }
         if (undo !== undefined) {
           const r = cl.undoClean(undo);
           w(`Restored: ${r.record.shown}`);
@@ -605,13 +621,108 @@ async function main(argv: string[]): Promise<void> {
         ? plan.items.filter((x) => x.tool === only && x.group !== 'project' && !x.blocked && (x.group === 'session' || x.on)).map((x) => x.key)
         : v === undefined ? plan.items.filter((x) => x.on && !x.blocked).map((x) => x.key) : v === 'all' ? plan.items.filter((x) => !x.blocked).map((x) => x.key) : v.split(',').map((x) => x.trim()).filter(Boolean);
       if (!keys.length) return void w(dim('\nnothing to delete'));
-      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'}${only !== undefined ? `: ${keys.join(', ')}` : ' (■ by default; pick with --items or --tool)'}. Add --yes to do it.`));
+      const keep = flags.has('--keep') || flags.has('--keep-transcripts');
+      const convs = keys.filter((k) => k.startsWith('s:') && plan.items.find((x) => x.key === k)?.shown.length).length;
+      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'}${only !== undefined ? `: ${keys.join(', ')}` : ' (■ by default; pick with --items or --tool)'}. Add --yes to do it.`) + (convs && !keep ? dim(`\n${convs} conversation${convs === 1 ? '' : 's'} go to the recycle bin; after --purge they can't be read or resumed. Add --keep to copy them to the archive first.`) : ''));
+      const { archiveSessions, deleteArchived } = await import('./archive.ts');
+      let kept;
       try {
-        const r = cl.runClean(scan.projects, p, keys);
+        if (keep) kept = await archiveSessions(scan.projects, p, keys.filter((k) => k.startsWith('s:')), { remove: false, prompts: scan.history.get(p.id) });
+        let r;
+        try {
+          r = cl.runClean(scan.projects, p, keys, (kept?.items ?? []).map((x) => `s:${x.tool}:${x.id}`));
+        } catch (e) {
+          for (const it of kept?.items ?? []) try { deleteArchived(it.dir); } catch {}
+          throw e;
+        }
         w(green(`\nMoved to the recycle bin: ${what(r)}.`) + dim(` Restore: airecall clean --undo ${r.id} · delete for good: airecall clean --purge ${r.id}`));
+        if (kept) w(dim(`A copy of ${kept.items.length} conversation${kept.items.length === 1 ? '' : 's'} is in ${tildify(kept.archive)}${kept.skipped.length ? ` (not copied: ${kept.skipped.join('; ')})` : ''}.`));
       } catch (e) {
         return fail((e as Error).message);
       }
+      return;
+    }
+    case 'archive': {
+      const ar = await import('./archive.ts');
+      const w = (s: string) => process.stdout.write(s + '\n');
+      if (flags.has('--dir')) {
+        const v = args[0];
+        if (v === undefined) {
+          const dir = ar.archiveDir();
+          w(tildify(dir));
+          const warn = ar.gitWarning(dir);
+          if (warn) w(red(warn));
+          return;
+        }
+        try {
+          const r = ar.setArchiveDir(v === 'default' ? undefined : v);
+          w(`New archives go to ${tildify(r.dir)}`);
+          if (r.warning) w(red(r.warning));
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+        return;
+      }
+      if (flags.has('--list')) {
+        const items = ar.listArchive();
+        if (flags.has('--json')) return void w(JSON.stringify(items, null, 2));
+        if (!items.length) return void w(dim(`Nothing archived yet (${tildify(ar.archiveDir())}).`));
+        for (const x of items) w(`${x.id}  ${TOOLS[x.tool]?.label ?? x.tool}  ${oneLine(x.title ?? '', 60)}  ${dim(`${tildify(x.project)} · ${size(x.bytes)}${x.inTool ? ' · also in its tool' : ''}`)}\n  ${dim(tildify(x.dir))}`);
+        return void w(dim('\nread: open its transcript.md · put back: airecall unarchive <id>'));
+      }
+      if (args.length !== 1) return fail('usage: airecall archive <folder> [--sessions id,…|all] [--yes]   (airecall archive --list | --dir [path|default])');
+      const { resolveTarget } = await import('./move.ts');
+      const at = resolveTarget(args[0]);
+      if (!at) return fail('give the full folder path (or ~/…)');
+      const scan = await scanAll();
+      const p = scan.projects.find((x) => x.path === at);
+      if (!p) return fail(`AI Recall knows no project at ${tildify(at)}`);
+      const cl = await import('./clean.ts');
+      const xs = cl.planClean(scan.projects, p).items.filter((x) => x.group === 'session' && x.shown.length);
+      const v = opt('--sessions');
+      const pick = v === undefined || v === 'all' ? xs.filter((x) => !x.blocked) : xs.filter((x) => v.split(',').map((y) => y.trim()).includes(x.key.split(':')[2]!));
+      w(`${bold('Archive')} ${tildify(p.path)} ${dim(`→ ${tildify(ar.archiveDir())}`)}`);
+      for (const x of xs) w(`  ${pick.includes(x) ? '■' : '□'} ${x.key.split(':')[2]}  ${TOOLS[x.tool!]?.label ?? x.tool}  ${oneLine(x.label, 60)}${x.blocked ? red(`  (${x.blocked})`) : ''}`);
+      if (!pick.length) return void w(dim('\nnothing to archive'));
+      if (!flags.has('--yes')) return void w(dim(`\nwould archive ${pick.length} conversation${pick.length === 1 ? '' : 's'}: they leave their tool, a readable .md and the exact files go to the archive. Add --yes to do it.`));
+      try {
+        const r = await ar.archiveSessions(scan.projects, p, pick.map((x) => x.key), { remove: true, prompts: scan.history.get(p.id) });
+        w(green(`\nArchived ${r.items.length} conversation${r.items.length === 1 ? '' : 's'} to ${tildify(r.archive)}.`) + dim(' Put one back: airecall unarchive <id>'));
+        for (const s of r.skipped) w(dim(`  left alone: ${s}`));
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+      return;
+    }
+    case 'unarchive': {
+      const ar = await import('./archive.ts');
+      if (args.length !== 1) return fail('usage: airecall unarchive <session-id | archive folder>');
+      const q = args[0]!;
+      const hit = path.isAbsolute(q) || q.startsWith('~') ? q.replace(/^~(?=$|[\\/])/, HOME) : ar.listArchive().find((x) => x.id === q)?.dir;
+      if (!hit) return fail(`nothing archived with id ${q} (airecall archive --list)`);
+      try {
+        const r = ar.unarchive(hit);
+        process.stdout.write(r.kept ? `Put back ${r.restored} file${r.restored === 1 ? '' : 's'}; the archive copy stays:\n${r.skipped.map((s) => '  ' + s).join('\n')}\n` : `Put back in ${TOOLS[r.item.tool]?.label ?? r.item.tool}: ${tildify(r.item.project)} · resume it as usual\n`);
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+      return;
+    }
+    case 'transcript': {
+      if (args.length !== 1) return fail('usage: airecall transcript <session-id>   (markdown to stdout)');
+      const scan = await scanAll();
+      const id = args[0]!;
+      const p = scan.projects.find((x) => x.sessions.some((s) => s.id === id));
+      const s = p?.sessions.find((x) => x.id === id);
+      if (!p || !s) return fail(`no session ${id}`);
+      const ar = await import('./archive.ts');
+      if (s.archived && s.archive) return void process.stdout.write(ar.archivedMarkdown(s.archive));
+      process.stdout.write(await ar.transcriptMarkdown(s.tool, s.id, s.file, { title: s.title, project: p.path, start: s.start, end: s.end, prompts: scan.history.get(p.id) }));
+      return;
+    }
+    case 'mcp': {
+      const { runMcpStdio } = await import('./mcp.ts');
+      await runMcpStdio();
       return;
     }
     case 'forget': {

@@ -17,7 +17,7 @@ import { ofProject } from './paths.ts';
 const CLEAN_ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
 
 // where each tool keeps things (functions: tests and env vars change HOME-based roots)
-const R = {
+export const R = {
   claude: () => path.join(HOME, '.claude'),
   claudeProjects: () => path.join(HOME, '.claude', 'projects'),
   claudeJson: () => path.join(HOME, '.claude.json'),
@@ -63,7 +63,8 @@ export interface CleanPlan {
 }
 
 type Op =
-  | { kind: 'file'; from: string; backup: string }
+  /** `session`: s:<tool>:<id> when the file belongs to a conversation (to save copies from the bin) */
+  | { kind: 'file'; from: string; backup: string; session?: string }
   | { kind: 'lines'; file: string; backup: string; count: number }
   | { kind: 'json-key'; file: string; keys: string[]; value: string }
   | { kind: 'json-list'; file: string; key: string; value: string }
@@ -81,6 +82,8 @@ interface Manifest {
   bytes: number;
   ops: Op[];
   undone?: number;
+  /** conversations copied to the archive from here (Save conversations), by key */
+  saved?: string[];
 }
 
 export interface CleanRecord {
@@ -98,9 +101,12 @@ export interface CleanRecord {
   pending: number;
   /** what was cleaned, for the recycle bin list */
   labels: string[];
+  /** conversations here already copied to the archive */
+  saved: number;
 }
 
 const isDir = (p: string) => !!fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
+const isLink = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink();
 const exists = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false });
 const inside = (child: string, parent: string) => child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 
@@ -113,7 +119,7 @@ function safeList(dir: string): string[] {
 }
 
 /** bytes on disk, links not followed, capped so a huge folder can't stall the preview */
-function size(p: string, budget = { n: 20_000 }): number {
+export function size(p: string, budget = { n: 20_000 }): number {
   const st = fs.lstatSync(p, { throwIfNoEntry: false });
   if (!st) return 0;
   if (!st.isDirectory()) return st.size;
@@ -139,8 +145,13 @@ function jsonLines(file: string): { line: string; o: any }[] {
 }
 
 /** Paths that are files of tools in your home folder and must never be offered as a project's own agent folder. */
-function homeToolRoots(): string[] {
+export function homeToolRoots(): string[] {
   return [R.claude(), R.codex(), R.copilot(), ...R.gemini(), R.qwen(), R.kimi(), path.join(HOME, '.airecall'), path.join(HOME, '.agents')].map((x) => path.resolve(x));
+}
+
+/** Where the tools keep their sessions: the only places a conversation may be put back to. */
+export function sessionRoots(): string[] {
+  return [R.claude(), R.codex(), R.copilot(), ...R.gemini(), R.qwen(), R.kimi()].map((x) => path.resolve(x));
 }
 
 function realOr(p: string): string {
@@ -169,7 +180,7 @@ function gitTracked(root: string, rel: string[]): Set<string> {
 }
 
 /** Files a session owns, by tool. Only files under that tool's own folder, named after the session. */
-function sessionFiles(s: Session): { files: string[]; lines: { file: string; field: string }[] } {
+export function sessionFiles(s: Session): { files: string[]; lines: { file: string; field: string }[] } {
   const files: string[] = [];
   const lines: { file: string; field: string }[] = [];
   const add = (f: string, root: string) => {
@@ -222,7 +233,7 @@ function sessionFiles(s: Session): { files: string[]; lines: { file: string; fie
 }
 
 /** Tools whose sessions sit in a shared database or list that AI Recall does not edit. */
-const OWN_FILES = new Set(['claude', 'codex', 'copilot-cli', 'gemini', 'qwen', 'kimi']);
+export const OWN_FILES = new Set(['claude', 'codex', 'copilot-cli', 'gemini', 'qwen', 'kimi']);
 
 /** Tools whose sessions AI Recall can put in the recycle bin (and delete for good). */
 export function cleanableTools(): string[] {
@@ -235,7 +246,7 @@ export function cleanableTools(): string[] {
  * just stops listing them); "Delete for good" asks the tool itself to delete them, and that step can't
  * be undone. `files`: the conversation's own files, to show and to check it is gone.
  */
-const BY_TOOL: Record<string, { files: (id: string) => string[]; argv: (ids: string[]) => string[]; present: (ids: string[]) => Set<string> }> = {
+export const BY_TOOL: Record<string, { files: (id: string) => string[]; argv: (ids: string[]) => string[]; present: (ids: string[]) => Set<string> }> = {
   antigravity: {
     files: (id) => [path.join(R.agy(), 'conversations', `${id}.db`), path.join(R.agy(), 'brain', id), path.join(R.agy(), 'annotations', `${id}.pbtxt`)],
     argv: (ids) => ['agy', 'conversations', 'clean', '--yes', ...ids],
@@ -348,6 +359,10 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   // 1) sessions
   const live = new Set<string>();
   const shared = new Map<string, number>();
+  // a Claude Code folder that is a link (synced elsewhere): removing the link hides it, the files stay where it points
+  const claudeDirs = claudeDirsOf(p);
+  const linkMode = claudeDirs.length > 0 && claudeDirs.every(isLink);
+  const inLink = (s: Session) => linkMode && s.tool === 'claude' && !!s.file && !s.archived && claudeDirs.includes(path.dirname(path.resolve(s.file)));
   for (const s of p.sessions) {
     if (!validSessionId(s.id)) continue;
     const byTool = BY_TOOL[s.tool];
@@ -365,12 +380,14 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       group: 'session',
       tool: s.tool,
       label: s.title ?? s.id,
-      sub: s.archived || !files.length ? `${label(s.tool)} already deleted this transcript: removes AI Recall's record of it`
+      sub: s.archived && s.archive ? `Archived (a copy is in ${tildify(s.archive)}, it stays there): removes AI Recall's record of it`
+        : s.archived || !files.length ? `${label(s.tool)} already deleted this transcript: removes AI Recall's record of it`
         : byTool ? `Stays in ${label(s.tool)} until you delete it for good in the recycle bin; then ${label(s.tool)} deletes it itself`
+        : inLink(s) ? `In a synced folder (a link to ${tildify(realOr(path.dirname(s.file!)))}): unticked, the file stays there when the link goes; ticked, it goes to the recycle bin`
         : s.lastPrompt ?? s.firstPrompt,
       shown: files.map(tildify),
       bytes: files.reduce((n, f) => n + size(f), 0),
-      on: !isLive,
+      on: !isLive && !inLink(s),
       blocked: isLive ? 'Running, or used in the last two minutes: close it first' : undefined,
       start: s.start,
       end: s.end,
@@ -407,7 +424,6 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   }
 
   // 3) what the tools keep about this folder in your home folder
-  const claudeDirs = claudeDirsOf(p);
   if (claudeDirs.length) {
     const mineDirs = new Set(claudeDirs);
     const twins = projects.filter((q) => q !== p && claudeDirsOf(q).some((d) => mineDirs.has(d)));
@@ -416,9 +432,11 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       key: 'h:claude-folder',
       group: 'home',
       tool: 'claude',
-      needs: 'claude',
-      label: claudeDirs.length === 1 ? "Claude Code's folder for this project" : `Claude Code's folders for this project (${claudeDirs.length})`,
-      sub: [mem && `memory: ${mem} file${mem === 1 ? '' : 's'}`, 'and any session left in it'].filter(Boolean).join(', '),
+      needs: linkMode ? undefined : 'claude',
+      label: linkMode ? `Claude Code's folder for this project (${claudeDirs.length === 1 ? 'a link' : `${claudeDirs.length} links`})` : claudeDirs.length === 1 ? "Claude Code's folder for this project" : `Claude Code's folders for this project (${claudeDirs.length})`,
+      sub: linkMode
+        ? `only the link goes: Claude Code stops seeing it, the files stay in ${claudeDirs.map((d) => tildify(realOr(d))).join(', ')}${mem ? ` (memory: ${mem} file${mem === 1 ? '' : 's'})` : ''}`
+        : [mem && `memory: ${mem} file${mem === 1 ? '' : 's'}`, 'and any session left in it'].filter(Boolean).join(', '),
       shown: claudeDirs.map(tildify),
       bytes: claudeDirs.reduce((n, d) => n + size(d), 0),
       on: !twins.length && !live.has('claude'),
@@ -488,7 +506,7 @@ function cleanedDir(): string {
 }
 
 /** rename; across disks, copy then remove the original */
-function moveFile(a: string, b: string): void {
+export function moveFile(a: string, b: string): void {
   try {
     fs.renameSync(a, b);
   } catch (e: any) {
@@ -607,12 +625,13 @@ function restoreLines(file: string, lines: string[]): void {
   replaceText(file, out.join('\n') + '\n');
 }
 
-export function runClean(projects: Project[], p: Project, keys: string[]): CleanRecord {
-  return withWriteLock(`cleaning up ${tildify(p.path)}`, () => runCleanUnlocked(projects, p, keys));
+/** `saved`: session keys already copied to the archive (Keep a copy), so the bin doesn't call them unsaved */
+export function runClean(projects: Project[], p: Project, keys: string[], saved: string[] = []): CleanRecord {
+  return withWriteLock(`cleaning up ${tildify(p.path)}`, () => runCleanUnlocked(projects, p, keys, saved));
 }
 
 /** Clean up. Re-checks the plan first; on any failure, puts back what it did. */
-function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): CleanRecord {
+function runCleanUnlocked(projects: Project[], p: Project, keys: string[], saved: string[] = []): CleanRecord {
   const plan = planClean(projects, p);
   const byKey = new Map(plan.items.map((x) => [x.key, x]));
   const picked = [...new Set(keys)].map((k) => byKey.get(k));
@@ -633,18 +652,18 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
   const id = `${stamp}-${crypto.randomBytes(3).toString('hex')}`;
   const dir = path.join(cleanedDir(), id);
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true, mode: 0o700 });
-  const m: Manifest = { version: 1, id, path: p.path, at: Date.now(), items: items.map((x) => ({ key: x.key, label: x.label, group: x.group })), bytes: items.reduce((n, x) => n + x.bytes, 0), ops: [] };
+  const m: Manifest = { version: 1, id, path: p.path, at: Date.now(), items: items.map((x) => ({ key: x.key, label: x.label, group: x.group })), bytes: items.reduce((n, x) => n + x.bytes, 0), ops: [], ...(saved.length ? { saved: saved.filter((k) => items.some((x) => x.key === k)) } : {}) };
   const done = (op: Op) => {
     m.ops.push(op);
     writeManifest(dir, m);
   };
   writeManifest(dir, m);
   let n = 0;
-  const park = (f: string) => {
+  const park = (f: string, session?: string) => {
     if (!exists(f)) return;
     const backup = path.join(dir, 'files', `${String(++n).padStart(4, '0')}-${path.basename(f)}`);
     moveFile(f, backup);
-    done({ kind: 'file', from: f, backup });
+    done(session ? { kind: 'file', from: f, backup, session } : { kind: 'file', from: f, backup });
   };
   const lineFile = (file: string, drop: (o: any) => boolean) => {
     if (!exists(file)) return;
@@ -698,7 +717,7 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
         continue;
       }
       const { files, lines } = sessionFiles(s);
-      for (const f of files) park(f);
+      for (const f of files) park(f, it.key);
       for (const l of lines) {
         const e = lineDrops.get(l.file) ?? lineDrops.set(l.file, { field: l.field, ids: new Set() }).get(l.file)!;
         e.ids.add(sid);
@@ -723,7 +742,17 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
     for (const it of items.filter((x) => x.group === 'home')) {
       switch (it.key) {
         case 'h:claude-folder':
-          for (const d of claudeDirsOf(p)) park(d);
+          for (const d of claudeDirsOf(p)) {
+            if (isLink(d)) {
+              // only the link goes; the sessions behind it leave the list with it (their records come back on Restore)
+              const hidden = p.sessions.filter((s) => s.tool === 'claude' && s.file && path.dirname(path.resolve(s.file)) === d).map((s) => `${s.tool}:${s.id}`);
+              if (hidden.length) {
+                const entries = takeEntries(hidden);
+                if (Object.keys(entries).length) done({ kind: 'store', entries });
+              }
+            }
+            park(d);
+          }
           break;
         case 'h:claude-json':
           dropKeys(R.claudeJson(), ['projects']);
@@ -784,7 +813,8 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
 function record(m: Manifest, dir: string): CleanRecord {
   const count = (g: string) => m.items.filter((x) => x.group === g).length;
   const pending = m.ops.filter((o) => o.kind === 'pending' && !o.gone).length;
-  return { id: m.id, path: m.path, shown: tildify(m.path), at: m.at, undone: m.undone, sessions: count('session'), project: count('project'), home: count('home'), bytes: m.bytes, backup: tildify(dir), pending, labels: m.items.slice(0, 50).map((x) => x.label) };
+  const saved = new Set(Array.isArray(m.saved) ? m.saved : []);
+  return { id: m.id, path: m.path, shown: tildify(m.path), at: m.at, undone: m.undone, sessions: count('session'), project: count('project'), home: count('home'), bytes: m.bytes, backup: tildify(dir), pending, labels: m.items.slice(0, 50).map((x) => x.label), saved: m.items.filter((x) => x.group === 'session' && saved.has(x.key)).length };
 }
 
 /** Put things back, newest first. Something that is back already (or was recreated) is left as it is. */
@@ -928,7 +958,8 @@ function runTool(argv: string[]): Promise<void> {
  * conversations their tool hasn't deleted yet. The scan leaves them out and the index never takes them
  * back, whatever another window's older scan saw.
  */
-export function binnedSessions(): Set<string> {
+/** `later`: sessions archived (Archive, out of the tool) after their bin entry was made, by key → when: listed again */
+export function binnedSessions(later?: Map<string, number>): Set<string> {
   const out = new Set<string>();
   const root = summariesDir('cleaned');
   if (!root) return out;
@@ -943,18 +974,59 @@ export function binnedSessions(): Set<string> {
     if (!c || c.stamp !== stamp) {
       // read once per change: this runs on every scan
       const keys: string[] = [];
+      const back = new Map<string, string>();
       const m = readJson<Manifest>(file);
       if (m && !m.undone && Array.isArray(m.ops)) {
         for (const o of m.ops) if (o?.kind === 'pending' && typeof o.tool === 'string' && typeof o.id === 'string') keys.push(`${o.tool}:${o.id}`);
-        for (const it of Array.isArray(m.items) ? m.items : []) if (it?.group === 'session' && typeof it.key === 'string' && it.key.startsWith('s:')) keys.push(it.key.slice(2));
+        for (const it of Array.isArray(m.items) ? m.items : []) {
+          if (it?.group !== 'session' || typeof it.key !== 'string' || !it.key.startsWith('s:')) continue;
+          keys.push(it.key.slice(2));
+          // its transcript's own path (the first file it had): once something is there again, it is listed again
+          const sid = it.key.split(':')[2] ?? '';
+          const first = m.ops.find((o): o is Extract<Op, { kind: 'file' }> => o?.kind === 'file' && typeof o.from === 'string' && (o.session ? o.session === it.key : !!sid && path.basename(o.from).includes(sid)));
+          if (first) back.set(it.key.slice(2), first.from);
+        }
       }
-      binCache.set(id, (c = { stamp, keys }));
+      binCache.set(id, (c = { stamp, keys, back, at: Number(m?.at) || 0 }));
     }
-    for (const k of c.keys) out.add(k);
+    // put back from the archive (or copied back by hand) while still in the bin: it is in its tool again;
+    // archived after it was deleted: the newer choice wins, it is listed as archived
+    for (const k of c.keys) if (!(c.back.has(k) && exists(c.back.get(k)!)) && !((later?.get(k) ?? 0) > c.at)) out.add(k);
   }
   return out;
 }
-const binCache = new Map<string, { stamp: string; keys: string[] }>();
+const binCache = new Map<string, { stamp: string; keys: string[]; back: Map<string, string>; at: number }>();
+
+/**
+ * The conversations in one recycle-bin entry and where their files are now (the bin's copies; Antigravity
+ * CLI's are still in place), to save them to the archive before Delete for good.
+ */
+export function binConversations(id: string): { path: string; sessions: { key: string; tool: string; id: string; label: string; saved: boolean; files: { from: string; at: string }[] }[] } {
+  const { dir, m } = load(id);
+  if (m.undone) throw new Error('That one was restored: its conversations are back in their tools.');
+  const saved = new Set(Array.isArray(m.saved) ? m.saved : []);
+  const out = [];
+  for (const it of m.items.filter((x) => x.group === 'session' && typeof x.key === 'string' && x.key.startsWith('s:'))) {
+    const [, tool = '', sid = ''] = it.key.split(':');
+    if (!validSessionId(sid)) continue;
+    const byTool = BY_TOOL[tool];
+    const files = byTool
+      ? byTool.files(sid).filter(exists).map((f) => ({ from: f, at: f })) // untouched until Delete for good
+      : m.ops
+          .filter((o): o is Extract<Op, { kind: 'file' }> => o.kind === 'file' && (o.session ? o.session === it.key : path.basename(o.from).includes(sid)))
+          .filter((o) => inside(path.resolve(o.backup), dir) && exists(o.backup))
+          .map((o) => ({ from: o.from, at: o.backup }));
+    out.push({ key: it.key, tool, id: sid, label: it.label, saved: saved.has(it.key), files });
+  }
+  return { path: m.path, sessions: out };
+}
+
+/** Remember which conversations of a bin entry are saved in the archive. Call under the write lock. */
+export function markSaved(id: string, keys: string[]): void {
+  const { dir, m } = load(id);
+  m.saved = [...new Set([...(Array.isArray(m.saved) ? m.saved : []), ...keys])];
+  writeManifest(dir, m);
+}
 
 /** Recent clean ups with their backups still there, newest first. */
 export function listCleans(limit = 20): CleanRecord[] {

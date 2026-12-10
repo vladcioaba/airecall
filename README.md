@@ -1,5 +1,30 @@
 # <img src="https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/icon.svg" width="40" height="40" align="top" alt=""> AI Recall
 
+**One local dashboard, CLI and MCP server for all your AI coding sessions:** Claude Code, Codex, GitHub
+Copilot, Gemini CLI, Antigravity CLI and more. Find any project, resume it, search what you asked,
+see tokens and cost, and keep or clean up old conversations.
+
+[![npm](https://img.shields.io/npm/v/@walshard/airecall?label=npm)](https://www.npmjs.com/package/@walshard/airecall)
+[![CI](https://github.com/vladcioaba/airecall/actions/workflows/ci.yml/badge.svg)](https://github.com/vladcioaba/airecall/actions/workflows/ci.yml)
+[![node](https://img.shields.io/node/v/@walshard/airecall)](package.json)
+[![zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+```bash
+npx -y @walshard/airecall ui          # try it: opens the dashboard on 127.0.0.1, nothing leaves your machine
+npm i -g @walshard/airecall          # install the `airecall` command
+```
+
+![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-project.png)
+
+<details><summary>Usage &amp; cost view</summary>
+
+![Usage and cost across tools, models and projects](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-stats.png)
+
+</details>
+
+<sub>Screenshots use demo data.</sub>
+
 `airecall` finds every folder you used an AI coding tool in, even when you forgot the path, and shows
 its sessions, memory, last replies, tokens and cost. One project can hold sessions from many tools: Claude
 Code, GitHub Copilot (CLI and VS Code), Codex, Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code,
@@ -26,7 +51,20 @@ Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal 
   here first (`~/.airecall/cleaned/`). **Restore** puts it back; **Delete for good** (or **Empty recycle
   bin**) is the only step that can't be undone. Antigravity CLI keeps conversations in indexes only it can
   edit, so in the bin they are just hidden, untouched; Delete for good has `agy conversations clean`
-  delete them (it skips a conversation open in agy, which then stays in the bin).
+  delete them (it skips a conversation open in agy, which then stays in the bin). Delete for good warns
+  how many conversations it would lose; **Save conversations** copies them to the archive first.
+- **Archive** (the archive button, or `a`; `airecall archive`): keep conversations outside the AI tools,
+  readable and ready to put back. **⋯ → Archive conversations…** takes a project's conversations out of
+  their tools (shorter resume lists) and keeps a readable `transcript.md` (text that looks like a key,
+  token or password hidden) and the exact files; AI Recall keeps listing them as *archived*, with their
+  numbers, and **Read** / **Put back** (copies the files back, so `--resume` works again). Deleting can
+  **Keep a copy** the same way, and the recycle bin can **Save conversations** before Delete for good.
+  It lives in `~/.airecall/archive/` unless you pick another folder (a synced or backup one); a folder
+  inside a git repository that doesn't ignore it gets a warning, since conversations can hold secrets.
+  Readable copies are made for Claude Code, Codex and Copilot CLI; other tools get their prompts and the
+  exact files.
+- **A Claude Code folder that is a link** (synced elsewhere): Delete removes only the link by default; the
+  files stay where it points (tick a session to send it to the recycle bin too).
 - **A project whose folder is gone** shows two buttons. **Recover**: if you moved or renamed the folder,
   AI Recall suggests where it went (a similar name nearby); its sessions, memory and settings follow it,
   and its old prompts and sessions are listed under the new folder from then on. **Delete**: the same
@@ -60,97 +98,7 @@ Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal 
   for AI agents.
   The list lives in [`tools.json`](tools.json); see [CONTRIBUTING.md](CONTRIBUTING.md) to add a tool.
 
-Read-only towards agent folders, except the skill changes you click. Nothing leaves your machine.
-
-![Project view: sessions to resume, tokens and cost](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-project.png)
-
-<details><summary>Usage &amp; cost view</summary>
-
-![Usage and cost across tools, models and projects](https://raw.githubusercontent.com/vladcioaba/airecall/main/docs/screenshot-stats.png)
-
-</details>
-
-<sub>Screenshots use demo data.</sub>
-
-## Security model
-
-Every agent's prompts, memory and costs end up in one place, so airecall treats its own data and
-everything it reads as hostile:
-
-- **Server:** binds and advertises `127.0.0.1` only. Every `/api/*` call needs a random per-run
-  key, delivered in the URL fragment (never sent over the network). Other local users, processes
-  and port-forwarders get `401`. The browser is started with a one-time link (`/open/<random>`) that
-  forwards once to the page with the key and expires after 2 minutes, so what stays on the browser's
-  command line (readable by other users with `ps`) is worthless; a second use is reported in your
-  terminal. The link printed in your terminal does contain the key. The server also checks Host (against DNS rebinding), rejects
-  cross-site fetches (`Sec-Fetch-Site`), requires an exact Origin and JSON on POSTs, and forbids
-  framing (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
-- **Shell handoff:** no `eval`. `airecall go --handoff` prints `dir<TAB>tool<TAB>session-id`, and the
-  static shell function `cd`s and runs a fixed command chosen by tool. Session ids must look like
-  ids (no `-flags`, no metacharacters), checked in Node and again in the shell.
-- **Untrusted input:** all JSON fields are type-checked, and one bad record can't break the scan.
-  Text is stripped of terminal control and bidi characters and secrets are redacted (API keys,
-  PEM blocks, URL credentials, bearer tokens, `password=`...). Symlinked instruction or memory
-  files are never read. Agent config JSON (`.mcp.json`, `settings*.json`) is shown with its
-  values masked. Map keys are safe against prototype pollution.
-- **Open ▾ (Folder, Terminal in Folder, VS Code) and new windows:** macOS uses "reveal in Finder"
-  (`open -R`), and application bundles are never opened. Terminal and iTerm2 get the command as an
-  osascript argument; Ghostty, WezTerm, kitty and Alacritty get it as separate `open --args` words, run by
-  your login shell. On Windows the path is never placed inside a cmd.exe command line.
-- **Move to…:** writes only after the preview, and only what you ticked. Each original goes to
-  `~/.airecall/moved/<id>/` before anything changes; on any error the move rolls back. Undo leaves alone
-  anything changed since (a resumed session, new memory). `~/.claude.json` gets a copy of the old
-  folder's entry under the new path; the old entry stays. When the folder itself moved, AI Recall notes
-  old path → new path in `~/.airecall/aliases.json` (used only while the old folder is gone).
-- **Clean up / Delete:** writes only after the preview, and only what you ticked. Nothing is deleted
-  outright: files and folders are moved to `~/.airecall/cleaned/<id>/`, removed lines and settings are
-  saved there, and on any error everything is put back. Running sessions (or ones written in the last two
-  minutes) are refused, and so is a tool's project folder while one of its sessions is kept. A project at
-  your home folder is never offered its `.claude` etc. (those are the tools' own folders). Prompt-history
-  files are rewritten in one swap, carrying over lines a tool appends meanwhile. Only **Delete for good**
-  in the recycle bin (two clicks) or `airecall clean --purge <id>` deletes for good; for Antigravity CLI
-  that runs `agy conversations clean --yes <id>…` (fixed words and checked ids, no shell).
-- **Several AI Recall windows or commands at once:** every change (Clean up, Restore, Delete for good,
-  Move, skills, plugins, the index) takes `~/.airecall/write.lock`; a second one is refused with "Another
-  AI Recall is … right now" and changes nothing. A lock left by a process that is gone is taken over. A
-  session in the recycle bin stays hidden whichever window scanned last.
-- **Handoff file:** only when you pick a tool under **Continue in ▾**, airecall writes `<project>/.airecall/HANDOFF.md`
-  and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
-  The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
-- **Observability:** everything is computed locally from transcripts. `export` writes to stdout only
-  and leaves prompt/command text out unless you pass `--content`. airecall's index keeps tool counts,
-  commit hashes and active time, never failure messages, commit messages or commands.
-- **History and summaries:** read-only output on stdout. AI Recall never calls a model: `summarize` starts
-  the tool you choose with a fixed sentence holding two validated dates, in `~/.airecall/summaries`
-  (folder 0700, refused if it is a symlink or not yours).
-- **Skills:** only on your click, and only the setting each tool documents (from `tools.json`):
-
-  | Tool | Skill folders (user · project) | Turn one off |
-  |---|---|---|
-  | Claude Code | `~/.claude/skills` · `.claude/skills` | `skillOverrides` in `~/.claude/settings.json` · `.claude/settings.local.json` |
-  | Codex | `~/.agents/skills`, `~/.codex/skills` · `.agents/skills` | `[[skills.config]]` (`path`, `enabled = false`) in `~/.codex/config.toml` |
-  | Copilot CLI | `~/.copilot/skills`, `~/.claude/skills`, `~/.agents/skills` · `.github/skills`, `.claude/skills`, `.agents/skills` | `disabledSkills` in `~/.copilot/settings.json` |
-  | Gemini CLI | `~/.gemini/skills`, `~/.agents/skills` · `.gemini/skills`, `.agents/skills` | `skills.disabled` in `~/.gemini/settings.json` · `.gemini/settings.json` |
-  | OpenCode | `~/.config/opencode/skills` (+ `.claude`, `.agents`) · `.opencode/skills` | `permission.skill.<name> = "deny"` in `opencode.json` |
-  | Qwen, Kimi, Goose, Cline, VS Code | their documented folders | no per-skill setting: Remove only |
-
-  Settings files keep every other key; a file with comments (JSONC) is refused rather than rewritten,
-  and a symlinked file in your home folder is written through, not replaced. In a project folder (which
-  may be a cloned repo), a skills folder, skill, command or settings file that links out of the project
-  is not read, changed or removed. Skill names and paths come from AI Recall's own
-  scan, never from the browser. Remove moves the folder into `~/.airecall/removed-skills/<time>-<name>/`
-  with a `RESTORE.txt`; it refuses anything that is not directly inside a skills folder. Plugins are
-  changed by Claude Code itself (`claude plugin enable|disable|uninstall --scope …`). Update checks
-  are local only: the marketplace copies Claude Code already downloaded, and `git rev-list` against the
-  remote refs of your last fetch (no network, no hooks). AI Recall never downloads an update; it shows
-  the command (`claude plugin update …`, `git pull --ff-only`) for you to run.
-- **Tool catalog:** `tools.json` ships with the package and is never fetched at runtime. Every entry is
-  validated on load (plain-word commands, `https` links); a bad entry is skipped, not half-loaded.
-  Install commands are only ever copied for you to run; airecall never installs anything.
-- **airecall's index:** `~/.airecall/sessions.json` (directory 0700, file 0600, atomic write that
-  never follows symlinks). It stores titles and numbers, no prompt text. Entries expire after 365
-  days (`AIRECALL_INDEX_DAYS`), with a 10k-session cap. Remove data with `airecall forget <project|id>`
-  or `airecall purge`. Disable the index with `AIRECALL_NO_INDEX=1`.
+Read-only towards agent folders, except changes you click. Zero runtime dependencies, nothing leaves your machine — see [Security model](#security-model).
 
 ## Requirements
 
@@ -213,6 +161,12 @@ airecall clean ~/old-project --yes    # do it (pick with --items key,…|all); b
 airecall clean ~/app --tool codex     # only Codex's sessions and settings for the folder; folder left alone
 airecall bin                         # the recycle bin (= clean --list)
 airecall clean --undo <id> | --purge <id>   # restore one; delete one for good
+airecall clean --save <id>            # copy a bin entry's conversations to the archive first
+airecall clean ~/old-project --keep --yes   # delete, keeping a copy of the conversations in the archive
+airecall archive ~/app --yes          # take a project's conversations out of their tools into the archive
+airecall archive --list | --dir [path|default]  # archived conversations; where new ones go
+airecall unarchive <session-id>       # put one back, so it resumes again
+airecall transcript <session-id>      # a conversation as readable markdown
 airecall check                    # alerts only; exit 1 if any (AIRECALL_BUDGET="day=20,week=100")
 airecall trace <session-id>       # a session's timeline (Claude Code)
 airecall timesheet --period last-week   # active hours per project per day
@@ -221,6 +175,7 @@ airecall show <filter|#>          # terminal only: details
 airecall stats [filter] [--days N] # terminal only: tokens + cost by tool, model, project, day
 airecall pick [filter]            # terminal only: numbered picker, prints the path
 airecall ui [--port 4545]         # long-running dashboard; open the printed one-time link
+airecall mcp                      # read-only MCP server over stdio (Claude Desktop, Cursor, VS Code…)
 airecall forget <filter|id>       # remove sessions from airecall's index
 airecall purge                    # delete airecall's index
 ```
@@ -270,6 +225,39 @@ it starts the tool in `~/.airecall/summaries` with a fixed prompt to run those c
 `summary-<from>-to-<to>.md` there. Tools without an opening-prompt flag start empty and you paste the
 prompt (`--print` shows it). What the agent reads goes to its model provider, like anything you type into it.
 
+### MCP server (`airecall mcp`)
+
+For clients without shell access (Claude Desktop) or editors/agents that prefer MCP (Cursor, VS Code,
+Windsurf, Claude Code, Antigravity), AI Recall ships a built-in **read-only stdio MCP server** with zero
+extra dependencies.
+
+Claude Code:
+```bash
+claude mcp add airecall -- airecall mcp
+```
+
+Claude Desktop / Cursor / Windsurf / VS Code (`mcpServers`):
+```json
+{
+  "mcpServers": {
+    "airecall": {
+      "command": "npx",
+      "args": ["-y", "@walshard/airecall", "mcp"]
+    }
+  }
+}
+```
+*(Or `"command": "airecall", "args": ["mcp"]` if installed globally.)*
+
+Exposed tools (all marked `readOnlyHint: true`, local only, redacted; never deletes, moves or edits anything):
+`list_projects`, `get_project`, `search_history`, `get_history`, `get_stats`, `get_health`, `get_timesheet`,
+`list_skills`, `get_session_trace`, `get_transcript` (a conversation as markdown, archived ones too).
+The server is listed in the MCP Registry metadata as `io.github.vladcioaba/airecall` (`server.json`).
+
+### Agent Skill (`skills/airecall/SKILL.md`)
+
+For agents that load `SKILL.md` files (Claude Code, Codex, Copilot, Antigravity, OpenCode), the repository ships a ready-to-install skill at [`skills/airecall/SKILL.md`](skills/airecall/SKILL.md). Copy it into `~/.claude/skills/airecall/` or `~/.agents/skills/airecall/` so your agent automatically knows when and how to query your past projects, transcripts and costs.
+
 ## Agent observability
 
 Like Sentry's AI agent monitoring, but for the coding agents on your machine and without an SDK: the
@@ -288,6 +276,117 @@ agents already record every model call, tool call and failure in their transcrip
 
 Claude Code transcripts carry the most detail (timings, failures, denials, versions, commits); Copilot
 CLI, Codex and Gemini CLI give calls and failures; the others give counts.
+
+## Security model
+
+Every agent's prompts, memory and costs end up in one place, so airecall treats its own data and
+everything it reads as hostile:
+
+- **Server:** binds and advertises `127.0.0.1` only. Every `/api/*` call needs a random per-run
+  key, delivered in the URL fragment (never sent over the network). Other local users, processes
+  and port-forwarders get `401`. The browser is started with a one-time link (`/open/<random>`) that
+  forwards once to the page with the key and expires after 2 minutes, so what stays on the browser's
+  command line (readable by other users with `ps`) is worthless; a second use is reported in your
+  terminal. The link printed in your terminal does contain the key. The server also checks Host (against DNS rebinding), rejects
+  cross-site fetches (`Sec-Fetch-Site`), requires an exact Origin and JSON on POSTs, and forbids
+  framing (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
+- **Shell handoff:** no `eval`. `airecall go --handoff` prints `dir<TAB>tool<TAB>session-id`, and the
+  static shell function `cd`s and runs a fixed command chosen by tool. Session ids must look like
+  ids (no `-flags`, no metacharacters), checked in Node and again in the shell.
+- **Untrusted input:** all JSON fields are type-checked, and one bad record can't break the scan.
+  Text is stripped of terminal control and bidi characters and secrets are redacted (API keys,
+  PEM blocks, URL credentials, bearer tokens, `password=`...). Symlinked instruction or memory
+  files are never read. Agent config JSON (`.mcp.json`, `settings*.json`) is shown with its
+  values masked. Map keys are safe against prototype pollution.
+- **Open ▾ (Folder, Terminal in Folder, VS Code) and new windows:** macOS uses "reveal in Finder"
+  (`open -R`), and application bundles are never opened. Terminal and iTerm2 get the command as an
+  osascript argument; Ghostty, WezTerm, kitty and Alacritty get it as separate `open --args` words, run by
+  your login shell. On Windows the path is never placed inside a cmd.exe command line.
+- **Move to…:** writes only after the preview, and only what you ticked. Each original goes to
+  `~/.airecall/moved/<id>/` before anything changes; on any error the move rolls back. Undo leaves alone
+  anything changed since (a resumed session, new memory). `~/.claude.json` gets a copy of the old
+  folder's entry under the new path; the old entry stays. When the folder itself moved, AI Recall notes
+  old path → new path in `~/.airecall/aliases.json` (used only while the old folder is gone).
+- **Clean up / Delete:** writes only after the preview, and only what you ticked. Nothing is deleted
+  outright: files and folders are moved to `~/.airecall/cleaned/<id>/`, removed lines and settings are
+  saved there, and on any error everything is put back. Running sessions (or ones written in the last two
+  minutes) are refused, and so is a tool's project folder while one of its sessions is kept. A project at
+  your home folder is never offered its `.claude` etc. (those are the tools' own folders). Prompt-history
+  files are rewritten in one swap, carrying over lines a tool appends meanwhile. Only **Delete for good**
+  in the recycle bin (two clicks) or `airecall clean --purge <id>` deletes for good; for Antigravity CLI
+  that runs `agy conversations clean --yes <id>…` (fixed words and checked ids, no shell).
+- **Archive:** a copy is checked byte for byte before a conversation leaves its tool. Archive folders are
+  private (0700) and never inside a tool's own folder (the tool would read the copies as sessions). Put
+  back reads `meta.json` as untrusted: it only writes inside the tools' own folders, only from the archive's
+  `raw/`, and never over a file that is there.
+- **Several AI Recall windows or commands at once:** every change (Clean up, Restore, Delete for good,
+  Move, skills, plugins, the index) takes `~/.airecall/write.lock`; a second one is refused with "Another
+  AI Recall is … right now" and changes nothing. A lock left by a process that is gone is taken over. A
+  session in the recycle bin stays hidden whichever window scanned last.
+- **Handoff file:** only when you pick a tool under **Continue in ▾**, airecall writes `<project>/.airecall/HANDOFF.md`
+  and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
+  The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
+- **Observability:** everything is computed locally from transcripts. `export` writes to stdout only
+  and leaves prompt/command text out unless you pass `--content`. airecall's index keeps tool counts,
+  commit hashes and active time, never failure messages, commit messages or commands.
+- **History and summaries:** read-only output on stdout. AI Recall never calls a model: `summarize` starts
+  the tool you choose with a fixed sentence holding two validated dates, in `~/.airecall/summaries`
+  (folder 0700, refused if it is a symlink or not yours).
+- **Skills:** only on your click, and only the setting each tool documents (from `tools.json`):
+
+  | Tool | Skill folders (user · project) | Turn one off |
+  |---|---|---|
+  | Claude Code | `~/.claude/skills` · `.claude/skills` | `skillOverrides` in `~/.claude/settings.json` · `.claude/settings.local.json` |
+  | Codex | `~/.agents/skills`, `~/.codex/skills` · `.agents/skills` | `[[skills.config]]` (`path`, `enabled = false`) in `~/.codex/config.toml` |
+  | Copilot CLI | `~/.copilot/skills`, `~/.claude/skills`, `~/.agents/skills` · `.github/skills`, `.claude/skills`, `.agents/skills` | `disabledSkills` in `~/.copilot/settings.json` |
+  | Gemini CLI | `~/.gemini/skills`, `~/.agents/skills` · `.gemini/skills`, `.agents/skills` | `skills.disabled` in `~/.gemini/settings.json` · `.gemini/settings.json` |
+  | OpenCode | `~/.config/opencode/skills` (+ `.claude`, `.agents`) · `.opencode/skills` | `permission.skill.<name> = "deny"` in `opencode.json` |
+  | Qwen, Kimi, Goose, Cline, VS Code | their documented folders | no per-skill setting: Remove only |
+
+  Settings files keep every other key; a file with comments (JSONC) is refused rather than rewritten,
+  and a symlinked file in your home folder is written through, not replaced. In a project folder (which
+  may be a cloned repo), a skills folder, skill, command or settings file that links out of the project
+  is not read, changed or removed. Skill names and paths come from AI Recall's own
+  scan, never from the browser. Remove moves the folder into `~/.airecall/removed-skills/<time>-<name>/`
+  with a `RESTORE.txt`; it refuses anything that is not directly inside a skills folder. Plugins are
+  changed by Claude Code itself (`claude plugin enable|disable|uninstall --scope …`). Update checks
+  are local only: the marketplace copies Claude Code already downloaded, and `git rev-list` against the
+  remote refs of your last fetch (no network, no hooks). AI Recall never downloads an update; it shows
+  the command (`claude plugin update …`, `git pull --ff-only`) for you to run.
+- **Tool catalog:** `tools.json` ships with the package and is never fetched at runtime. Every entry is
+  validated on load (plain-word commands, `https` links); a bad entry is skipped, not half-loaded.
+  Install commands are only ever copied for you to run; airecall never installs anything.
+- **airecall's index:** `~/.airecall/sessions.json` (directory 0700, file 0600, atomic write that
+  never follows symlinks). It stores titles and numbers, no prompt text. Entries expire after 365
+  days (`AIRECALL_INDEX_DAYS`), with a 10k-session cap. Remove data with `airecall forget <project|id>`
+  or `airecall purge`. Disable the index with `AIRECALL_NO_INDEX=1`.
+
+## FAQ
+
+**Where did my Claude Code / Codex session go? I forgot the folder.** Run `airecall` (or `airecall ui`):
+it lists every folder any AI coding tool was used in, newest first, with each session's title, first
+prompt and last reply. Pick one and your terminal lands in the folder, resuming it.
+
+**How do I resume a session from another tool?** **Continue in ▾** writes `.airecall/HANDOFF.md` (the
+last request and reply, recent prompts, plans, memory) and starts the other tool reading it.
+
+**How much did my AI coding cost this month?** `airecall stats` or the **$** button: tokens and API-price
+cost per project, tool and model (cache reads and writes priced separately).
+
+**Can my agent see what I worked on last week?** Yes: `airecall history --period last-week` prints
+markdown for models, or add the MCP server (`claude mcp add airecall -- airecall mcp`).
+
+**How do I keep a conversation before deleting a project?** Tick **Keep a copy** in Delete, use
+**Archive conversations…**, or **Save conversations** in the recycle bin. You get a readable
+`transcript.md` and the exact files; **Put back** makes it resumable again.
+
+**Is anything uploaded?** No. AI Recall reads local files, serves the dashboard on `127.0.0.1` only behind
+a random key, and has no telemetry. See [Security model](#security-model) and [SECURITY.md](SECURITY.md).
+
+**Which tools are supported?** Claude Code, Codex, GitHub Copilot (CLI and VS Code), Gemini CLI,
+Antigravity CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline, Roo Code, Kilo Code. See
+[Data sources](#data-sources); to add one, see [CONTRIBUTING.md](CONTRIBUTING.md) (a `tools.json` entry,
+plus a small adapter to read its sessions).
 
 ## Data sources
 
@@ -330,9 +429,12 @@ npm run typecheck
 bin/airecall.js        launcher (runs dist/)
 src/cli.ts             list / show / pick / ui
 src/scan.ts            merge adapters per project, inspect folders
-src/adapters/*.ts      one reader per tool (claude, copilot, vscode, codex, gemini, opencode, qwen, kimi, goose, cline)
+src/adapters/*.ts      one reader per tool (claude, copilot, vscode, codex, gemini, antigravity, opencode, qwen, kimi, goose, cline)
 tools.json             the tool catalog: names, links, install, start/resume/handoff commands
 src/tools.ts           loads + validates tools.json
+src/paths.ts           path canonicalization and symlink/missing-folder matching
+src/clean.ts           previewable clean up, recycle bin, restore and purge
+src/move.ts            move/recover projects and sessions with rollback and undo
 src/handoff.ts         builds and writes .airecall/HANDOFF.md
 src/history.ts         date-range history (airecall history), periods, timesheet, summarize/ask prompts
 src/health.ts          tools, MCP servers, grouped issues, model/version comparison, alerts
@@ -343,6 +445,9 @@ src/search.ts          full-text corpus + ranking
 src/store.ts           ~/.airecall session index (survives transcript cleanup; retention + forget/purge)
 src/resume.ts          the single validated builder for resume commands / shell handoff
 src/server.ts          localhost API + static UI
+src/mcp.ts             read-only MCP server over stdio (JSON-RPC 2.0)
+src/archive.ts         the conversation archive: readable transcript.md + exact files, put back
+skills/airecall/       Agent Skill (SKILL.md) for Claude Code, Codex, Copilot and other clients
 test/                  node:test smoke + security regression tests on synthetic data
 ui/                    dashboard (vanilla JS, no CDN)
 ```

@@ -19,6 +19,7 @@ import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { listMoves, planMove, resolveTarget, runMove, suggestNewHome, undoMove } from './move.ts';
 import { cleanableTools, listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
+import { archiveDir, archiveFromBin, archiveSessions, archivedMarkdown, defaultArchiveDir, deleteArchived, gitWarning, itemDir, listArchive, setArchiveDir, unarchive } from './archive.ts';
 import { pluginCommand, removeSkill, setSkillMode, skillInventory, skillPath, type SkillMode } from './skills.ts';
 import { bestCost, computeStats, sessionCost } from './stats.ts';
 import type { Project, Tool } from './types.ts';
@@ -185,7 +186,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
     const route = `${req.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/config':
-        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null, cleanable: cleanableTools() });
+        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null, cleanable: cleanableTools(), archiveDir: tildify(archiveDir()) });
       case 'POST /api/settings': {
         const body = await readJsonBody(req);
         if (body.terminal !== undefined && body.terminal !== null && !terminalApps().some((t) => t.id === body.terminal && t.installed)) throw new HttpError(400, 'unknown terminal');
@@ -391,9 +392,16 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         const scan = await getScan(true);
         const p = scan.projects.find((x) => x.id === body.id);
         if (!p) throw new HttpError(404, 'unknown project');
-        let r;
+        let r, kept;
         try {
-          r = runClean(scan.projects, p, items);
+          // Keep a copy: the conversations go to the archive first; if that fails, nothing is deleted
+          if (body.keep === true) kept = await archiveSessions(scan.projects, p, items.filter((k) => k.startsWith('s:')), { remove: false, prompts: scan.history.get(p.id) });
+          try {
+            r = runClean(scan.projects, p, items, (kept?.items ?? []).map((x) => `s:${x.tool}:${x.id}`));
+          } catch (e) {
+            for (const it of kept?.items ?? []) try { deleteArchived(it.dir); } catch {} // the delete didn't happen: best-effort cleanup without masking e
+            throw e;
+          }
         } catch (e) {
           throw refused(e);
         }
@@ -402,7 +410,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         // still listed: say what keeps it there, so it doesn't look like the refresh failed
         const left = q ? planClean(after.projects, q) : undefined;
         const still = left ? [...left.items.map((i) => (i.group === 'session' ? `session "${i.label}"` : i.label) + (i.blocked ? ` (${i.blocked})` : '')), ...left.notCleaned.filter((x) => !/^Nothing (else|left)/.test(x))] : [];
-        return json(res, { ...r, projectId: q?.id, still });
+        return json(res, { ...r, projectId: q?.id, still, kept: kept && { count: kept.items.length, archive: tildify(kept.archive), skipped: kept.skipped } });
       }
       case 'POST /api/clean/undo': {
         const body = await readJsonBody(req);
@@ -432,6 +440,91 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         }
         await getScan(true); // what was in the bin may be gone from the tools now
         return json(res, r);
+      }
+      // ---------- the conversation archive ----------
+      case 'GET /api/archive': {
+        const dir = archiveDir();
+        return json(res, { dir: tildify(dir), isDefault: dir === defaultArchiveDir(), warning: gitWarning(dir), items: listArchive().map((x) => ({ ...x, shown: tildify(x.project), files: x.files.length })) });
+      }
+      case 'POST /api/archive/folder': {
+        const body = await readJsonBody(req);
+        if (body.dir !== null && typeof body.dir !== 'string') throw new HttpError(400, 'bad request');
+        try {
+          const r = setArchiveDir(body.dir ?? undefined);
+          return json(res, { dir: tildify(r.dir), isDefault: r.dir === defaultArchiveDir(), warning: r.warning });
+        } catch (e) {
+          throw refused(e);
+        }
+      }
+      case 'POST /api/archive': {
+        // Archive: conversations leave their tool for the archive; AI Recall keeps listing them
+        const body = await readJsonBody(req, CLEAN_BODY);
+        const items = Array.isArray(body.items) && body.items.length <= 20_000 && body.items.every((x: unknown) => typeof x === 'string' && x.startsWith('s:')) ? (body.items as string[]) : undefined;
+        if (!items?.length) throw new HttpError(400, 'bad request');
+        const scan = await getScan(true);
+        const p = scan.projects.find((x) => x.id === body.id);
+        if (!p) throw new HttpError(404, 'unknown project');
+        let r;
+        try {
+          r = await archiveSessions(scan.projects, p, items, { remove: true, prompts: scan.history.get(p.id) });
+        } catch (e) {
+          throw refused(e);
+        }
+        const after = await getScan(true);
+        return json(res, { count: r.items.length, skipped: r.skipped, archive: tildify(r.archive), projectId: after.projects.find((x) => x.path === p.path)?.id });
+      }
+      case 'POST /api/archive/from-bin': {
+        const body = await readJsonBody(req);
+        if (typeof body.id !== 'string') throw new HttpError(400, 'bad request');
+        try {
+          const binPath = listCleans(5000).find((c) => c.id === body.id)?.path;
+          const scan = binPath ? await getScan() : undefined;
+          const proj = scan && binPath ? scan.projects.find((x) => x.path === binPath) : undefined;
+          const r = await archiveFromBin(body.id, proj ? scan!.history.get(proj.id) : undefined);
+          return json(res, { count: r.items.length, skipped: r.skipped, archive: tildify(r.archive) });
+        } catch (e) {
+          throw refused(e);
+        }
+      }
+      case 'POST /api/archive/read': {
+        const body = await readJsonBody(req);
+        try {
+          return json(res, { markdown: archivedMarkdown(body.dir) });
+        } catch (e) {
+          throw new HttpError(404, (e as Error).message);
+        }
+      }
+      case 'POST /api/archive/restore': {
+        const body = await readJsonBody(req);
+        let r;
+        try {
+          r = unarchive(body.dir);
+        } catch (e) {
+          throw refused(e);
+        }
+        const after = await getScan(true);
+        return json(res, { restored: r.restored, skipped: r.skipped, kept: r.kept, projectId: after.projects.find((x) => x.path === r.item.project)?.id });
+      }
+      case 'POST /api/archive/delete': {
+        const body = await readJsonBody(req);
+        try {
+          deleteArchived(body.dir);
+        } catch (e) {
+          throw refused(e);
+        }
+        await getScan(true);
+        return json(res, { ok: true });
+      }
+      case 'POST /api/archive/reveal': {
+        const body = await readJsonBody(req);
+        let dir;
+        try {
+          dir = itemDir(body.dir);
+        } catch (e) {
+          throw new HttpError(404, (e as Error).message);
+        }
+        openWith('folder', path.join(dir, 'transcript.md'));
+        return json(res, { ok: true });
       }
       case 'POST /api/open': {
         const body = await readJsonBody(req);

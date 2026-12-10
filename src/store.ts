@@ -476,13 +476,24 @@ export function setAlias(from: string, to: string | undefined, expect?: string):
 const SETTINGS = path.join(DIR, 'settings.json');
 export interface Settings {
   terminal?: string;
+  /** where archived conversations go (default ~/.airecall/archive) */
+  archiveDir?: string;
+  /** previous custom archive folders, kept so old archives stay listed after changing folder */
+  archiveDirs?: string[];
 }
+
+const validDir = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v) && !/[\u0000-\u001f]/.test(v);
 
 export function loadSettings(): Settings {
   try {
     if (!safeDir(false) || !fs.lstatSync(SETTINGS).isFile()) return {};
     const d = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'));
-    return { terminal: typeof d?.terminal === 'string' && /^[a-z]{1,20}$/.test(d.terminal) ? d.terminal : undefined };
+    const dirs = Array.isArray(d?.archiveDirs) ? [...new Set<string>(d.archiveDirs.filter(validDir))].slice(0, 50) : undefined;
+    return {
+      terminal: typeof d?.terminal === 'string' && /^[a-z]{1,20}$/.test(d.terminal) ? d.terminal : undefined,
+      archiveDir: validDir(d?.archiveDir) ? d.archiveDir : undefined,
+      archiveDirs: dirs?.length ? dirs : undefined,
+    };
   } catch {
     return {};
   }
@@ -511,7 +522,7 @@ export const STORE_FILE = FILE;
 
 /** ~/.airecall/summaries (or /asks): where `airecall summarize` / `ask` run the agent and it saves its
  *  report. Created private (0700); refused if it or ~/.airecall is a symlink or not ours. */
-export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' | 'moved' | 'cleaned' = 'summaries'): string | undefined {
+export function summariesDir(name: 'summaries' | 'asks' | 'removed-skills' | 'moved' | 'cleaned' | 'archive' = 'summaries'): string | undefined {
   try {
     if (!safeDir(true)) return undefined;
     const dir = path.join(DIR, name);

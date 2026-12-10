@@ -15,6 +15,7 @@ import { scanVscode } from './adapters/vscode.ts';
 import { buildDocs, type Doc } from './search.ts';
 import { bestCost, sessionCost } from './stats.ts';
 import { binnedSessions } from './clean.ts';
+import { archivedCopies } from './archive.ts';
 import { loadAliases, syncStore } from './store.ts';
 import type { Contribution, GitInfo, InstructionFile, Project, Prompt, Tool } from './types.ts';
 import { followAlias, normalize, resetPaths } from './paths.ts';
@@ -73,7 +74,15 @@ export async function scanAll(): Promise<ScanResult> {
   const byPath = new Map<string, Project>();
   let dropped = 0;
   // conversations in the recycle bin that their tool deletes itself (on Delete for good): not listed meanwhile
-  const binned = binnedSessions();
+  // conversations kept in AI Recall's archive; one archived (out of its tool) after it was deleted is listed again
+  let copies = new Map<string, { dir: string; at: number; out?: number }>();
+  try {
+    copies = archivedCopies();
+  } catch (e: any) {
+    errors.push(`archive: ${e?.message ?? e}`);
+  }
+  const later = new Map([...copies].filter(([, v]) => v.out).map(([k, v]) => [k, v.out!]));
+  const binned = binnedSessions(later);
   for (const list of results)
     for (const c of list) {
       if (binned.size && c.sessions) c.sessions = c.sessions.filter((x) => !binned.has(`${x.tool}:${x.id}`));
@@ -88,7 +97,7 @@ export async function scanAll(): Promise<ScanResult> {
   // airecall's own index: remember sessions, re-add ones whose transcripts were deleted
   try {
     const live = [...byPath.values()].flatMap((p) => p.sessions.map((session) => ({ path: p.path, session })));
-    for (const a of syncStore(live, binnedSessions)) {
+    for (const a of syncStore(live, () => binnedSessions(later))) {
       try {
         merge(byPath, { path: a.path, tools: [a.session.tool], sessions: [a.session] });
       } catch {
@@ -98,6 +107,9 @@ export async function scanAll(): Promise<ScanResult> {
   } catch (e: any) {
     errors.push(`index: ${e?.message ?? e}`);
   }
+
+  // conversations no longer in their tool but kept in the archive: where to read them, how to put them back
+  if (copies.size) for (const p of byPath.values()) for (const s of p.sessions) if (s.archived) s.archive = copies.get(`${s.tool}:${s.id}`)?.dir;
 
   const corpus = new Map<string, Doc[]>();
   const history = new Map<string, Prompt[]>();

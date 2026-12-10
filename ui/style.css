@@ -449,6 +449,12 @@ table.skills td:first-child { min-width: 240px; }
 #cl-tool-note:empty { display: none; }
 .bin-row { align-items: flex-start; justify-content: space-between; gap: 12px; }
 .bin-btns { display: flex; gap: 6px; flex: none; }
+.mv-row > span.bin-btns { flex-direction: row; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 55%; }
 .del-btn:not(:disabled):hover { color: var(--bad, #c0392b); border-color: currentColor; }
 .toolbar .bin-btn { flex: none; width: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .toolbar .bin-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.warn-text { color: var(--warn); }
+.cl-keep { margin-top: 8px; }
+.ar-folder { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 2px; }
+.ar-folder input { flex: 1; min-width: 220px; }
+.ar-md { max-height: 70vh; overflow: auto; }
