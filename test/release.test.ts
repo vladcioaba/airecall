@@ -18,7 +18,9 @@ test('release metadata: package.json, server.json and plugin manifests agree', (
   const claudePlugin = read('plugin/.claude-plugin/plugin.json');
   const market = read('.claude-plugin/marketplace.json');
   assert.equal(claudePlugin.version, root.version, 'a plugin version pins users to it: keep it in step');
-  assert.deepEqual(claudePlugin.mcpServers.airecall.args, ['-y', root.name, 'mcp']);
+  // Anthropic's plugin directory blocks a launcher that runs an unpinned package
+  const pinned = ['-y', `${root.name}@${root.version}`, 'mcp'];
+  assert.deepEqual(claudePlugin.mcpServers.airecall.args, pinned);
   assert.equal(market.plugins[0].name, claudePlugin.name);
   assert.equal(market.plugins[0].source, './plugin', 'not the repo root: its bin/ would put an unbuilt airecall on PATH');
 
@@ -28,7 +30,24 @@ test('release metadata: package.json, server.json and plugin manifests agree', (
   assert.equal(agyPlugin.version, root.version, 'Antigravity plugin version matches package.json');
   assert.equal(agyPlugin.license, root.license);
   assert.ok(agyPlugin.logo && fs.existsSync(new URL(`../plugin/${agyPlugin.logo}`, import.meta.url)), 'Antigravity plugin logo exists');
-  assert.deepEqual(agyMcp.mcpServers.mcp.args, ['-y', root.name, 'mcp']);
+  assert.deepEqual(agyMcp.mcpServers.mcp.args, pinned);
+
+  const ghMarket = read('.github/plugin/marketplace.json');
+  assert.equal(ghMarket.metadata.version, root.version, 'Copilot marketplace version matches package.json');
+  assert.equal(ghMarket.plugins[0].name, claudePlugin.name);
+  assert.equal(ghMarket.plugins[0].version, root.version);
+  assert.equal(ghMarket.plugins[0].source, './plugin');
+
+  const codexMarket = read('.agents/plugins/marketplace.json');
+  const codexPlugin = read('plugin/.codex-plugin/plugin.json');
+  assert.equal(codexMarket.plugins[0].name, codexPlugin.name);
+  assert.equal(codexMarket.plugins[0].source.path, './plugin');
+  assert.equal(codexPlugin.name, claudePlugin.name);
+  assert.equal(codexPlugin.version, root.version, 'Codex plugin version matches package.json');
+  assert.equal(codexPlugin.license, root.license);
+  assert.equal(codexPlugin.skills, './skills/');
+  assert.equal(codexPlugin.mcpServers, './mcp_config.json');
+  assert.ok(fs.existsSync(new URL(`../plugin/${codexPlugin.interface.composerIcon.replace(/^\.\//, '')}`, import.meta.url)));
 
   const skillsDir = new URL('../plugin/skills/', import.meta.url);
   const dirs = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);

@@ -56,9 +56,14 @@ register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it)
 ## Release
 
 1. Bump the version in `package.json`, `server.json` (twice), `plugin/.claude-plugin/plugin.json`
-   and `plugin/.antigravity-plugin/plugin.json`. `test/release.test.ts` fails if they disagree.
-   (The plain npm name `airecall` is refused by npm as too similar to `ai-recall`.)
+   (version and pinned MCP arg), `plugin/.antigravity-plugin/plugin.json`, `plugin/.codex-plugin/plugin.json`,
+   `plugin/mcp_config.json`, and `.github/plugin/marketplace.json` (twice). `test/release.test.ts` fails if
+   any disagree. (The plain npm name `airecall` is refused by npm as too similar to `ai-recall`.)
 2. Add the release to `CHANGELOG.md`.
-3. `npm run typecheck && npm test` (plus `agy plugin validate --strict ./plugin` if `agy` is installed), commit, tag `vX.Y.Z`, push.
-4. `npm publish --auth-type=web` (if using `--ignore-scripts`, run step 3 immediately before so `dist/` is freshly built and typechecked).
-5. MCP Registry (after npm has the version): `mcp-publisher login github`, `mcp-publisher publish`.
+3. `npm run typecheck && npm test` (plus `claude plugin validate ./plugin --strict` and, if `agy` is
+   installed, `agy plugin validate --strict ./plugin`), commit, tag `vX.Y.Z`.
+4. `npm publish --auth-type=web` **before pushing**: the plugin starts `npx -y @walshard/airecall@X.Y.Z mcp`
+   (pinned, which Anthropic's plugin directory requires), so a pushed plugin must not name a version npm
+   doesn't have yet. If using `--ignore-scripts`, run step 3 immediately before so `dist/` is fresh.
+5. Push `main` and the tag. The Claude directory listing picks the commit up from `main`.
+6. MCP Registry (after npm has the version): `mcp-publisher login github`, `mcp-publisher publish`.

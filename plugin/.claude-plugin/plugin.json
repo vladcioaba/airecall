@@ -27,7 +27,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@walshard/airecall",
+        "@walshard/airecall@0.1.29",
         "mcp"
       ]
     }

@@ -1,0 +1,39 @@
+{
+  "name": "airecall",
+  "version": "0.1.29",
+  "description": "Local, read-only overview of all your AI coding sessions: find projects, search history, read transcripts, summarize work, and audit costs & health.",
+  "author": {
+    "name": "Walshard",
+    "url": "https://github.com/vladcioaba"
+  },
+  "homepage": "https://github.com/vladcioaba/airecall#readme",
+  "repository": "https://github.com/vladcioaba/airecall",
+  "license": "MIT",
+  "keywords": [
+    "ai-coding",
+    "sessions",
+    "history",
+    "transcripts",
+    "observability",
+    "token-usage",
+    "cost-tracker",
+    "timesheet",
+    "skills",
+    "local-first"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./mcp_config.json",
+  "interface": {
+    "displayName": "AI Recall",
+    "shortDescription": "Local, read-only overview of all your AI coding sessions",
+    "developerName": "Walshard",
+    "category": "Developer Tools",
+    "brandColor": "#d97757",
+    "composerIcon": "./assets/logo.svg",
+    "defaultPrompt": [
+      "Summarize what I worked on across all my AI coding tools this past week",
+      "Find which project I worked on most recently and inspect its last session transcript",
+      "Audit my AI coding token costs, failing tools, and unused skills"
+    ]
+  }
+}

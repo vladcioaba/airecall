@@ -272,14 +272,24 @@ The skill and the MCP server in one install (Claude Code 2.1.275 or later):
 
 Or in two steps: `/plugin marketplace add vladcioaba/airecall`, then `/plugin install airecall@airecall`.
 Claude then knows when to look up your past work (`/airecall:airecall`), and gets the read-only MCP tools
-(started with `npx -y @walshard/airecall mcp`, so Node 22.13+ is needed).
+(started with `npx -y @walshard/airecall@… mcp`, so Node 22.13+ is needed).
 
-### Agent Skill (`plugin/skills/airecall/SKILL.md`)
+### GitHub Copilot CLI & OpenAI Codex plugins
 
-For other agents that load `SKILL.md` files (Codex, Copilot, OpenCode), copy
-[`plugin/skills/airecall/SKILL.md`](plugin/skills/airecall/SKILL.md) into `~/.agents/skills/airecall/`
-(or `~/.claude/skills/airecall/` without the plugin), so your agent knows when and how to query your past
-projects, transcripts, summaries, costs and health.
+The same `plugin/` directory also ships marketplace catalogs for Copilot CLI (`.github/plugin/marketplace.json`)
+and Codex (`.agents/plugins/marketplace.json` + `plugin/.codex-plugin/plugin.json`):
+
+```bash
+# GitHub Copilot CLI (skill + MCP server)
+copilot plugin marketplace add vladcioaba/airecall
+copilot plugin install airecall@airecall
+
+# Skill-only one-liner for Copilot (CLI & VS Code), Codex, Cursor, Gemini CLI, OpenCode
+npx skills add vladcioaba/airecall
+```
+
+Or copy [`plugin/skills/airecall/SKILL.md`](plugin/skills/airecall/SKILL.md) directly into
+`~/.agents/skills/airecall/` (shared by Copilot, Codex, Gemini CLI and OpenCode) or `~/.claude/skills/airecall/`.
 
 ## Agent observability
 
@@ -470,7 +480,7 @@ src/resume.ts          the single validated builder for resume commands / shell 
 src/server.ts          localhost API + static UI
 src/mcp.ts             read-only MCP server over stdio (JSON-RPC 2.0)
 src/archive.ts         the conversation archive: readable transcript.md + exact files, put back
-plugin/                Antigravity & Claude Code plugin (manifests, logo, MCP config + skill); .claude-plugin/marketplace.json lists it
+plugin/                Plugin for Antigravity, Claude Code, Copilot CLI and Codex (manifests, logo, MCP config + skill); listed by .claude-plugin/, .github/plugin/ and .agents/plugins/ marketplace.json
 plugin/skills/airecall/  Agent Skill (SKILL.md) for Antigravity, Claude Code, Codex, Copilot and OpenCode
 test/                  node:test smoke + security regression tests on synthetic data
 ui/                    dashboard (vanilla JS, no CDN)

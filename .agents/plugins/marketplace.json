@@ -1,0 +1,20 @@
+{
+  "name": "airecall",
+  "interface": {
+    "displayName": "AI Recall"
+  },
+  "plugins": [
+    {
+      "name": "airecall",
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -21,6 +21,8 @@ Install: `npm i -g @walshard/airecall` (or `npx -y @walshard/airecall`). Dashboa
 - Registry name: io.github.vladcioaba/airecall
 - Antigravity plugin (skill + MCP server): `agy plugin install https://github.com/vladcioaba/airecall/tree/main/plugin`
 - Claude Code plugin (skill + MCP server): `/plugin install airecall --marketplace vladcioaba/airecall`
+- GitHub Copilot CLI plugin (skill + MCP server): `copilot plugin marketplace add vladcioaba/airecall && copilot plugin install airecall@airecall`
+- Codex & universal Agent Skill (`skills.sh`): `npx skills add vladcioaba/airecall` (or `.agents/plugins/marketplace.json` for Codex plugins)
 
 ## Docs
 

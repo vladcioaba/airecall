@@ -6,15 +6,15 @@ AI Recall reads your local agent data directly on your machine (zero runtime dep
 
 ## Install
 
-Claude Code (2.1.275 or later):
-
-```
-/plugin install airecall --marketplace vladcioaba/airecall
-```
+- **Antigravity (`agy` / App):** `agy plugin install https://github.com/vladcioaba/airecall/tree/main/plugin`
+- **Claude Code (2.1.275+):** `/plugin install airecall --marketplace vladcioaba/airecall`
+- **GitHub Copilot CLI:** `copilot plugin marketplace add vladcioaba/airecall && copilot plugin install airecall@airecall`
+- **OpenAI Codex:** add `vladcioaba/airecall` as a plugin marketplace (`.agents/plugins/marketplace.json`) or install the skill with `npx skills add vladcioaba/airecall`
+- **Any Agent Skills client (Copilot, Codex, Cursor, Gemini CLI, OpenCode):** `npx skills add vladcioaba/airecall`
 
 ## Prerequisites
 
-- **Node.js ≥ 22.13** on `PATH` (used to launch the read-only stdio MCP server via `npx -y @walshard/airecall mcp`).
+- **Node.js ≥ 22.13** on `PATH` (used to launch the read-only stdio MCP server via `npx -y @walshard/airecall@0.1.29 mcp`, pinned to this plugin's version).
 - Optional global install for faster startup and full CLI/dashboard access:
   ```bash
   npm install -g @walshard/airecall
@@ -30,7 +30,7 @@ Ask `/airecall` directly for whatever you need (in Claude Code the command is `/
 
 ## Included MCP Server
 
-Runs `npx -y @walshard/airecall mcp` locally over stdio with 10 strictly read-only tools (`readOnlyHint: true`):
+Runs `npx -y @walshard/airecall@0.1.29 mcp` locally over stdio with 10 strictly read-only tools (`readOnlyHint: true`):
 
 - `list_projects` — list every project folder touched by any supported AI coding tool
 - `get_project` — sessions, memory files, instruction files, plans, todos, and git status
@@ -45,8 +45,23 @@ Runs `npx -y @walshard/airecall mcp` locally over stdio with 10 strictly read-on
 
 ## Privacy & Security
 
-- **100% local & read-only:** The bundled MCP server never deletes, moves, edits, or launches anything, and sends nothing over the network.
-- **Automatic redaction:** API keys, bearer tokens, URL credentials, PEM blocks, and terminal control characters are redacted before text is returned to the model.
+- **What runs:** on first start, `npx` downloads `@walshard/airecall` (that exact version, no other
+  dependencies) from the npm registry and caches it. That download is the plugin's only network traffic.
+- **What it reads:** the AI coding tools' own files in your home folder (for example `~/.claude`, `~/.codex`,
+  `~/.gemini`): session logs, prompt history, memory and instruction files, plans, todos, skill folders, and
+  the `.git` metadata of the project folders they name. This can include anything you typed into those tools.
+- **What it writes:** only in AI Recall's own folder `~/.airecall` (`0700`): its index `sessions.json` (`0600`)
+  and a `write.lock` file while it updates it. The index keeps sessions listed after a tool deletes their
+  transcripts. It holds session metadata (id, tool, folder, branch, times, models, token and tool-call
+  counts, commit hashes, a title the tool wrote), never prompt text, for 365 days by default
+  (`AIRECALL_INDEX_DAYS`). Set `AIRECALL_NO_INDEX=1` to turn it off. Nothing else is written, deleted,
+  or moved.
+- **What it starts:** only `git rev-list` (refs only, no fetch, no hooks), for `list_skills`, to see whether
+  a skill folder that is a git checkout is behind its upstream.
+- **What it sends:** nothing. No telemetry, no accounts, no cloud service. Results go only to your agent over
+  stdio.
+- **Automatic redaction:** API keys, bearer tokens, URL credentials, PEM blocks, and terminal control
+  characters are redacted before text is returned to the model.
 - **Symlink-safe:** Symlinked instruction and memory files outside allowed folders are skipped.
 
 ## Local Dashboard
