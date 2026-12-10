@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validSessionId } from './resume.ts';
 import type { Session, SessionSkills, SkillUse } from './types.ts';
-import { HOME, num, oneLine, pidAlive, redact, safeKey, skillName, text } from './util.ts';
+import { HOME, num, oneLine, pidAlive, redact, renameSafe, safeKey, skillName, text } from './util.ts';
 
 /**
  * airecall's own persistent index (~/.airecall/sessions.json).
@@ -74,7 +74,7 @@ function safeDir(create: boolean): boolean {
   }
   if (st.isSymbolicLink() || !st.isDirectory()) return false;
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
-  if ((st.mode & 0o077) !== 0) fs.chmodSync(DIR, 0o700);
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) fs.chmodSync(DIR, 0o700);
   return true;
 }
 
@@ -188,11 +188,11 @@ function writePrivate(file: string, data: string): void {
   try {
     try {
       fs.writeFileSync(fd, data);
-      fs.fchmodSync(fd, 0o600);
+      if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmp, file);
+    renameSafe(tmp, file);
   } catch (e) {
     fs.rmSync(tmp, { force: true }); // no temp file left behind on a full disk etc.
     throw e;
@@ -305,15 +305,15 @@ function takeOver(h: { pid?: number; at?: number; mtime: number }): void {
     if (e?.code !== 'EEXIST') throw e;
     // another process is taking over right now (microseconds); one left by a crash goes after 10 s
     const st = fs.lstatSync(brk, { throwIfNoEntry: false });
-    if (st && Date.now() - st.mtimeMs > 10_000) fs.rmSync(brk, { force: true });
+    if (st && Date.now() - st.mtimeMs > 10_000) fs.rmSync(brk, { force: true, maxRetries: 5, retryDelay: 20 });
     return;
   }
   try {
     fs.closeSync(fd);
     const again = lockHolder();
-    if (again && again.pid === h.pid && again.at === h.at && again.mtime === h.mtime) fs.rmSync(LOCK, { force: true });
+    if (again && again.pid === h.pid && again.at === h.at && again.mtime === h.mtime) fs.rmSync(LOCK, { force: true, maxRetries: 5, retryDelay: 20 });
   } finally {
-    fs.rmSync(brk, { force: true });
+    fs.rmSync(brk, { force: true, maxRetries: 5, retryDelay: 20 });
   }
 }
 
@@ -352,7 +352,7 @@ function acquire(what: string): void {
 
 function release(): void {
   const h = lockHolder();
-  if (h?.pid === process.pid && h.at === myAt) fs.rmSync(LOCK, { force: true });
+  if (h?.pid === process.pid && h.at === myAt) fs.rmSync(LOCK, { force: true, maxRetries: 5, retryDelay: 20 });
 }
 
 /**

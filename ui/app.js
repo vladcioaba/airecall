@@ -1074,7 +1074,8 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  const ms = msg.length > 50 ? Math.min(9000, msg.length * 60) : 2200;
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast('Copied: ' + trunc(text, 70)); }

@@ -29,8 +29,11 @@ export function readText(p: string, max = 512 * 1024): string | undefined {
     if (st.size <= max) return fs.readFileSync(p, 'utf8');
     const fd = fs.openSync(p, 'r');
     const buf = Buffer.alloc(max);
-    fs.readSync(fd, buf, 0, max, 0);
-    fs.closeSync(fd);
+    try {
+      fs.readSync(fd, buf, 0, max, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
     return buf.toString('utf8') + '\n…(truncated)';
   } catch {
     return undefined;
@@ -227,6 +230,25 @@ export function tildify(p: string): string {
   return clean(p === HOME ? '~' : p.startsWith(HOME + path.sep) ? '~' + p.slice(HOME.length) : p);
 }
 
+const WIN_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SLEEP = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * fs.renameSync, retrying brief EPERM/EBUSY/EACCES locks on Windows (Defender, Search Indexer, or a
+ * handle just closed milliseconds earlier). On POSIX, calls fs.renameSync directly.
+ */
+export function renameSafe(from: string, to: string): void {
+  if (process.platform !== 'win32') return fs.renameSync(from, to);
+  for (let i = 0; ; i++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (e: any) {
+      if (!WIN_RETRY.has(e?.code) || i >= 5) throw e;
+      Atomics.wait(SLEEP, 0, 0, 20 * (1 << i));
+    }
+  }
+}
+
 /**
  * Replace a file's contents in one step: write a temp file next to it (random name, created
  * exclusively and never through a link, private until renamed), then rename it over the file.
@@ -242,7 +264,7 @@ export function replaceFile(file: string, body: string, mode?: number, links: 'f
   }
   const tmp = tempBeside(target, body, mode);
   try {
-    fs.renameSync(tmp, target);
+    renameSafe(tmp, target);
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
@@ -260,7 +282,7 @@ export function tempBeside(target: string, body: string, mode?: number): string 
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   try {
     fs.writeFileSync(fd, body);
-    fs.fchmodSync(fd, mode ?? (st ? st.mode & 0o777 : 0o600));
+    if (process.platform !== 'win32') fs.fchmodSync(fd, mode ?? (st ? st.mode & 0o777 : 0o600));
   } catch (e) {
     fs.closeSync(fd);
     fs.rmSync(tmp, { force: true });

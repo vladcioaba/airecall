@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Project, Session } from './types.ts';
-import { HOME, encodeClaudePath, readJson, readText, replaceFile, tempBeside, tildify, tomlTopLevel } from './util.ts';
+import { HOME, encodeClaudePath, readJson, readText, renameSafe, replaceFile, tempBeside, tildify, tomlTopLevel } from './util.ts';
 import { putEntries, summariesDir, takeEntries, withWriteLock, withWriteLockAsync } from './store.ts';
 import { validSessionId } from './resume.ts';
 import { TOOLS, onPath, windowsLine } from './tools.ts';
@@ -114,7 +114,12 @@ const isDir = (p: string) => !!fs.statSync(p, { throwIfNoEntry: false })?.isDire
 const MEMORY_NOTE = /^[^/\\\x00-\x1f]{1,200}\.md$/;
 const isLink = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink();
 const exists = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false });
-const inside = (child: string, parent: string) => child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+const normPath = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const pathEq = (a: string, b: string) => normPath(a) === normPath(b);
+const inside = (child: string, parent: string) => {
+  const c = normPath(child), p = normPath(parent);
+  return c.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+};
 
 function safeList(dir: string): string[] {
   try {
@@ -309,7 +314,13 @@ function claudeDirsOf(p: Project): string[] {
     ...p.sessions.filter((s) => s.tool === 'claude' && s.file && !s.archived).map((s) => path.dirname(s.file!)),
     ...p.memory.filter((m) => m.tool === 'claude' && m.path).map((m) => path.dirname(path.dirname(m.path))),
   ];
-  return [...new Set(raw.map((d) => path.resolve(d)))].filter((d) => path.dirname(d) === base && isDir(d));
+  const seen = new Map<string, string>();
+  for (const r of raw) {
+    const d = path.resolve(r);
+    const k = normPath(d);
+    if (!seen.has(k) && pathEq(path.dirname(d), base) && isDir(d)) seen.set(k, d);
+  }
+  return [...seen.values()];
 }
 
 /**
@@ -406,14 +417,14 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   const mine = ofProject(root); // every spelling of this folder that the scan lists here (D:/x, d:\x, x/, a link)
   const homeRoots = homeToolRoots();
   const rootReal = realOr(root);
-  if (isDir(root) && root !== HOME && !inside(HOME, root) && root !== path.parse(root).root) {
+  if (isDir(root) && !pathEq(root, HOME) && !inside(HOME, root) && !pathEq(root, path.parse(root).root)) {
     const found = [...AGENT_DIRS, ...AGENT_FILES].filter((rel) => exists(path.join(root, rel)));
     const tracked = gitTracked(root, found);
     for (const rel of found) {
       const full = path.join(root, rel);
       const real = realOr(full);
       // never a tool's home folder (a project at ~ would offer ~/.claude) or anything outside the project
-      if (homeRoots.some((h) => real === h || inside(h, real) || inside(real, h))) continue;
+      if (homeRoots.some((h) => pathEq(real, h) || inside(h, real) || inside(real, h))) continue;
       if (!fs.lstatSync(full).isSymbolicLink() && !inside(real, rootReal)) continue;
       const dir = isDir(full) && !fs.lstatSync(full).isSymbolicLink();
       const isFile = AGENT_FILES.includes(rel);
@@ -529,11 +540,11 @@ function cleanedDir(): string {
 /** rename; across disks, copy then remove the original */
 export function moveFile(a: string, b: string): void {
   try {
-    fs.renameSync(a, b);
+    renameSafe(a, b);
   } catch (e: any) {
     if (e?.code !== 'EXDEV') throw e;
     fs.cpSync(a, b, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
-    fs.rmSync(a, { recursive: true });
+    fs.rmSync(a, { recursive: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 
@@ -564,7 +575,7 @@ function editJson(file: string, edit: (o: any) => boolean): boolean {
 function dropLines(link: string, drop: (o: any) => boolean): string[] {
   // a link (dotfile managers) is kept: its target is what gets rewritten
   const file = fs.lstatSync(link).isSymbolicLink() ? fs.realpathSync(link) : link;
-  const fd = fs.openSync(file, 'r');
+  let fd = fs.openSync(file, 'r');
   let tmp: string | undefined;
   try {
     let pos = 0;
@@ -601,12 +612,15 @@ function dropLines(link: string, drop: (o: any) => boolean): string[] {
       if (i >= 20) throw new Error(`${tildify(link)} keeps changing; try again in a moment`);
     }
     // same file still? (another program may have replaced it)
-    if (fs.statSync(file).ino !== fs.fstatSync(fd).ino) throw new Error(`${tildify(link)} was replaced while cleaning; try again`);
-    fs.renameSync(tmp, file);
+    if (fs.statSync(file, { bigint: true }).ino !== fs.fstatSync(fd, { bigint: true }).ino) throw new Error(`${tildify(link)} was replaced while cleaning; try again`);
+    // Windows forbids renaming over a file with an open handle, so close our fd before swapping
+    fs.closeSync(fd);
+    fd = -1;
+    renameSafe(tmp, file);
     tmp = undefined;
     return gone;
   } finally {
-    fs.closeSync(fd);
+    if (fd >= 0) fs.closeSync(fd);
     if (tmp) fs.rmSync(tmp, { force: true });
   }
 }
@@ -786,7 +800,7 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[], saved
           for (const d of claudeDirsOf(p)) {
             if (isLink(d)) {
               // only the link goes; the sessions behind it leave the list with it (their records come back on Restore)
-              const hidden = p.sessions.filter((s) => s.tool === 'claude' && s.file && path.dirname(path.resolve(s.file)) === d).map((s) => `${s.tool}:${s.id}`);
+              const hidden = p.sessions.filter((s) => s.tool === 'claude' && s.file && pathEq(path.dirname(path.resolve(s.file)), d)).map((s) => `${s.tool}:${s.id}`);
               if (hidden.length) {
                 const entries = takeEntries(hidden);
                 if (Object.keys(entries).length) done({ kind: 'store', entries });
@@ -845,7 +859,7 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[], saved
   } catch (e) {
     undoOps(m);
     m.undone = Date.now();
-    writeManifest(dir, m);
+    try { writeManifest(dir, m); } catch {}
     throw new Error(`Clean up stopped and everything was put back: ${(e as Error).message}`);
   }
   return record(m, dir);
@@ -982,7 +996,7 @@ async function purgeCleanUnlocked(id: string): Promise<CleanRecord> {
     }
   }
   const r = record(m, dir);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   return r;
 }
 

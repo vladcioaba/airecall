@@ -383,3 +383,55 @@ test('symlinked Claude project folder: Delete moves the link itself, leaving syn
   ({ p } = await find(linkProj));
   assert.equal(p, undefined, 'stays gone after Delete for good');
 });
+
+test('dropLines closes its read fd before renaming (Windows refuses renaming over an open handle)', async () => {
+  const winProj = path.join(home, 'Work', 'WinDrop');
+  fs.mkdirSync(winProj, { recursive: true });
+  const hist = path.join(home, '.claude', 'history.jsonl');
+  fs.appendFileSync(hist, JSON.stringify({ display: 'hello win', timestamp: T0, project: winProj }) + '\n');
+  const { scan, p } = await find(winProj);
+  assert.ok(p);
+
+  const openByPath = new Map<string, Set<number>>();
+  const pathByFd = new Map<number, string>();
+  const origOpen = fs.openSync;
+  const origClose = fs.closeSync;
+  const origRename = fs.renameSync;
+  let checkedRename = false;
+  (fs as any).openSync = (file: fs.PathLike, ...rest: any[]) => {
+    const fd = (origOpen as any)(file, ...rest);
+    if (typeof file === 'string') {
+      const k = path.resolve(file);
+      pathByFd.set(fd, k);
+      (openByPath.get(k) ?? openByPath.set(k, new Set()).get(k)!).add(fd);
+    }
+    return fd;
+  };
+  (fs as any).closeSync = (fd: number) => {
+    const k = pathByFd.get(fd);
+    if (k) {
+      openByPath.get(k)?.delete(fd);
+      pathByFd.delete(fd);
+    }
+    return origClose(fd);
+  };
+  (fs as any).renameSync = (from: fs.PathLike, to: fs.PathLike) => {
+    if (typeof to === 'string' && path.resolve(to) === path.resolve(hist)) {
+      checkedRename = true;
+      const held = openByPath.get(path.resolve(to));
+      if (held && held.size > 0) throw Object.assign(new Error('EPERM: target file still has open fd'), { code: 'EPERM' });
+    }
+    return origRename(from, to);
+  };
+  try {
+    const rec = cl.runClean(scan.projects, p, ['h:claude-history']);
+    assert.ok(checkedRename, 'history.jsonl was atomically swapped via renameSync');
+    assert.ok(!r('.claude/history.jsonl').includes('hello win'));
+    cl.undoClean(rec.id);
+    assert.ok(r('.claude/history.jsonl').includes('hello win'));
+  } finally {
+    (fs as any).openSync = origOpen;
+    (fs as any).closeSync = origClose;
+    (fs as any).renameSync = origRename;
+  }
+});

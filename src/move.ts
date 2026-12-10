@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Project } from './types.ts';
-import { HOME, encodeClaudePath, readJson, readText, replaceFile, tildify } from './util.ts';
+import { HOME, encodeClaudePath, readJson, readText, renameSafe, replaceFile, tildify } from './util.ts';
 import { setAlias, summariesDir, withWriteLock } from './store.ts';
 import { validPath, validSessionId } from './resume.ts';
 import { TOOLS } from './tools.ts';
@@ -229,11 +229,11 @@ function movedDir(): string {
 /** rename; across disks, copy then remove the original (the backup or the new copy keeps the data) */
 function moveFile(a: string, b: string): void {
   try {
-    fs.renameSync(a, b);
+    renameSafe(a, b);
   } catch (e: any) {
     if (e?.code !== 'EXDEV') throw e;
     fs.cpSync(a, b, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
-    fs.rmSync(a, { recursive: true });
+    fs.rmSync(a, { recursive: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 
@@ -308,7 +308,7 @@ function runMoveUnlocked(projects: Project[], p: Project, to: string, req: MoveR
         fs.writeFileSync(tmp, rewriteCwd(fs.readFileSync(file, 'utf8'), plan.from, to, whole), { mode: 0o600, flag: 'wx' });
         moveFile(file, backup); // the original, unchanged
         try {
-          fs.renameSync(tmp, target);
+          renameSafe(tmp, target);
         } catch (e) {
           moveFile(backup, file);
           throw e;

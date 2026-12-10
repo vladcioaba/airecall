@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { TOOLS, HANDOFF_FILE } from './tools.ts';
 import type { Project, Session } from './types.ts';
-import { tildify } from './util.ts';
+import { renameSafe, tildify } from './util.ts';
 
 const label = (t: string) => TOOLS[t]?.label ?? t;
 const day = (ms?: number) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '');
@@ -89,7 +89,7 @@ export function writeHandoff(dir: string, markdown: string): string {
   const target = path.join(dir, HANDOFF_FILE);
   const tmp = path.join(sub, `.HANDOFF.${crypto.randomBytes(6).toString('hex')}.tmp`);
   writeNew(tmp, markdown);
-  fs.renameSync(tmp, target); // replaces a symlink itself, never its target
+  renameSafe(tmp, target); // replaces a symlink itself, never its target
   return HANDOFF_FILE;
 }
 
@@ -97,7 +97,7 @@ export function writeHandoff(dir: string, markdown: string): string {
 export function writeInto(dir: string, name: string, body: string): void {
   const tmp = path.join(dir, `.${name}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   writeNew(tmp, body, 0o600);
-  fs.renameSync(tmp, path.join(dir, name));
+  renameSafe(tmp, path.join(dir, name));
 }
 
 function writeNew(file: string, body: string, mode = 0o644): void {
