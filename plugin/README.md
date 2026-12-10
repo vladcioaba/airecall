@@ -4,6 +4,14 @@
 
 AI Recall reads your local agent data directly on your machine (zero runtime dependencies, no cloud service, no telemetry) so your agent can find forgotten projects, search past prompts, read live or archived transcripts, generate work summaries and timesheets, and audit token spend, tool failures, and installed skills.
 
+## Install
+
+Claude Code (2.1.275 or later):
+
+```
+/plugin install airecall --marketplace vladcioaba/airecall
+```
+
 ## Prerequisites
 
 - **Node.js ≥ 22.13** on `PATH` (used to launch the read-only stdio MCP server via `npx -y @walshard/airecall mcp`).
@@ -12,13 +20,13 @@ AI Recall reads your local agent data directly on your machine (zero runtime dep
   npm install -g @walshard/airecall
   ```
 
-## Included Skills
+## Included Skill (`/airecall`)
 
-| Skill | Slash command | What it does |
-| --- | --- | --- |
-| **AI Recall** | `/airecall` | Find projects across all coding agents, search prompt history, inspect memory/plans, and read live or archived transcripts. |
-| **Work Summaries & Timesheets** | `/airecall-summary` | Generate daily, weekly, monthly, or custom date-range work recaps and active-hours timesheets. |
-| **Cost, Agent Health & Skill Audit** | `/airecall-health` | Audit token usage and costs, tool/MCP failure rates, recurring issues, stuck loops, turn timelines, and unused or outdated skills. |
+Ask `/airecall` directly for whatever you need (in Claude Code the command is `/airecall:airecall`, because plugin skills are named `<plugin>:<skill>`; Claude also uses it on its own when you ask about past work). With nothing after it, it asks what you need. For example:
+- *"/airecall list my recent projects"*
+- *"/airecall give me a summary for last week with active hours"*
+- *"/airecall find where I worked on authentication and read the transcript"*
+- *"/airecall check my token costs, failing tools, and unused skills"*
 
 ## Included MCP Server
 

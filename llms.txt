@@ -19,15 +19,15 @@ Install: `npm i -g @walshard/airecall` (or `npx -y @walshard/airecall`). Dashboa
 - Run: `airecall mcp` (stdio, read-only, zero extra dependencies). Claude Code: `claude mcp add airecall -- airecall mcp`
 - Tools: list_projects, get_project, search_history, get_history, get_stats, get_health, get_timesheet, list_skills, get_session_trace, get_transcript
 - Registry name: io.github.vladcioaba/airecall
-- Antigravity plugin (3 skills + MCP server): `agy plugin install https://github.com/vladcioaba/airecall/tree/main/plugin`
-- Claude Code plugin (3 skills + MCP server): `/plugin install airecall --marketplace vladcioaba/airecall`
+- Antigravity plugin (skill + MCP server): `agy plugin install https://github.com/vladcioaba/airecall/tree/main/plugin`
+- Claude Code plugin (skill + MCP server): `/plugin install airecall --marketplace vladcioaba/airecall`
 
 ## Docs
 
 - [README](https://github.com/vladcioaba/airecall#readme): features, install, every command, security model, data sources
 - [For AI agents](https://github.com/vladcioaba/airecall#for-ai-agents): CLI recipes, plugins and the MCP server
 - [Security model](https://github.com/vladcioaba/airecall#security-model): localhost-only server, redaction, what is written where
-- [Agent Skills](https://github.com/vladcioaba/airecall/tree/main/plugin/skills): drop-in skills (`airecall`, `airecall-summary`, `airecall-health`) for Antigravity, Claude Code, Codex, Copilot and OpenCode
+- [Agent Skill](https://github.com/vladcioaba/airecall/blob/main/plugin/skills/airecall/SKILL.md): drop-in skill file for Antigravity, Claude Code, Codex, Copilot and OpenCode
 - [Changelog](https://github.com/vladcioaba/airecall/blob/main/CHANGELOG.md)
 
 ## Optional

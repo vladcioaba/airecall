@@ -3,6 +3,12 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.29 (2026-12-10)
+
+- Plugin: one skill, `airecall` (`/airecall:airecall` in Claude Code), instead of three. Type what you
+  need after it ("summary of last week", "what did my agents cost?"), or nothing and it asks. Summaries,
+  timesheets, costs and agent health are part of it.
+
 ## 0.1.28 (2026-12-10)
 
 - `airecall move … --dry-run` refuses what the real move refuses (unknown ids or memory files, a

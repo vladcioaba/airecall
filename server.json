@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/vladcioaba/airecall#readme",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@walshard/airecall",
-      "version": "0.1.28",
+      "version": "0.1.29",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

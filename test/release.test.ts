@@ -32,7 +32,7 @@ test('release metadata: package.json, server.json and plugin manifests agree', (
 
   const skillsDir = new URL('../plugin/skills/', import.meta.url);
   const dirs = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-  assert.ok(dirs.includes('airecall') && dirs.includes('airecall-summary') && dirs.includes('airecall-health'));
+  assert.deepEqual(dirs, ['airecall']);
   for (const name of dirs) {
     const body = fs.readFileSync(new URL(`../plugin/skills/${name}/SKILL.md`, import.meta.url), 'utf8');
     assert.match(body, new RegExp(`^---\\n[\\s\\S]*?^name:\\s*${name}\\s*$`, 'm'), `skill frontmatter name matches folder ${name}`);

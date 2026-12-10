@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "airecall",
   "displayName": "AI Recall",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "description": "Local, read-only overview of all your AI coding sessions: find projects, search history, read transcripts, summarize work, and audit costs & health.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

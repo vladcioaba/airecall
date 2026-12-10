@@ -1,7 +1,7 @@
 {
   "name": "airecall",
   "displayName": "AI Recall",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "description": "Your AI coding history across Claude Code, Codex, Copilot, Gemini CLI, Antigravity and more: find projects, search past prompts, read transcripts, costs, health. Local and read-only.",
   "author": {
     "name": "Walshard",
