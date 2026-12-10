@@ -254,3 +254,64 @@ test('Delete takes every spelling of the folder that the list shows under it (Wi
   ({ p } = await find(dir));
   assert.ok(p, 'listed again after Restore');
 });
+
+test('Delete removes a deleted folder via symlinked parent and alternate-spelling Claude memory folder', async () => {
+  const dir = path.join(home, 'Work', 'GoneSpell');
+  const viaLink = path.join(home, 'WorkLink', 'GoneSpell');
+  const S = '77777777-aaaa-4aaa-8aaa-777777777777';
+  claudeSession(S, dir, 'GoneSpell');
+  w(`.claude/projects/${enc(viaLink)}/memory/MEMORY.md`, '- [Old](old.md) — alt spelling\n');
+  const cfg = JSON.parse(r('.claude.json'));
+  cfg.projects[dir] = { hasTrustDialogAccepted: true };
+  cfg.projects[viaLink] = { allowedTools: ['Read'] };
+  w('.claude.json', JSON.stringify(cfg, null, 2) + '\n');
+  fs.appendFileSync(path.join(home, '.codex/config.toml'), `\n[projects."${dir}"]\ntrust_level = "trusted"\n\n[projects."${viaLink}"]\ntrust_level = "trusted"\n`);
+
+  // Folder itself does not exist on disk: ancestor realpath must still collapse viaLink -> dir
+  assert.ok(!fs.existsSync(dir));
+  let { scan, p } = await find(dir);
+  assert.ok(p && !p.exists, 'listed once under the real ancestor path');
+  assert.equal(scan.projects.filter((x) => x.name === 'GoneSpell').length, 1);
+  assert.equal(p.memory.length, 1, 'memory from alternate-spelling folder attached');
+
+  const plan = cl.planClean(scan.projects, p);
+  const folderItem = plan.items.find((x) => x.key === 'h:claude-folder')!;
+  assert.ok(folderItem && folderItem.shown.length === 2, 'both Claude project folders offered');
+  const codexItem = plan.items.find((x) => x.key === 'h:codex-config')!;
+  assert.ok(codexItem.bytes > `[projects."${dir}"]\ntrust_level = "trusted"`.length, 'bytes summed across both blocks');
+
+  const rec = cl.runClean(scan.projects, p, plan.items.map((x) => x.key));
+  ({ scan, p } = await find(dir));
+  assert.equal(p, undefined, 'gone from the list after Delete');
+  assert.ok(!has(`.claude/projects/${enc(dir)}`) && !has(`.claude/projects/${enc(viaLink)}`), 'both Claude folders parked');
+  assert.ok(!r('.codex/config.toml').includes('GoneSpell'));
+
+  cl.undoClean(rec.id);
+  assert.ok(has(`.claude/projects/${enc(dir)}`) && has(`.claude/projects/${enc(viaLink)}/memory/MEMORY.md`), 'both Claude folders restored');
+  assert.ok(r('.codex/config.toml').includes(`[projects."${dir}"]`) && r('.codex/config.toml').includes(`[projects."${viaLink}"]`));
+  ({ p } = await find(dir));
+  assert.ok(p && p.memory.length === 1, 'listed again with memory after Restore');
+});
+
+test('archived Codex sessions in archived_sessions/ are cleaned and do not return after Delete for good', async () => {
+  const arcProj = path.join(home, 'Work', 'CodexArchived');
+  fs.mkdirSync(arcProj, { recursive: true });
+  const Y = '88888888-eeee-4eee-8eee-888888888888';
+  const file = w(`.codex/archived_sessions/rollout-2026-11-20T10-00-00-${Y}.jsonl`, jsonl([
+    { timestamp: at(0), type: 'session_meta', payload: { id: Y, cwd: arcProj, timestamp: at(0) } },
+    { timestamp: at(1), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'archived codex task' }] } },
+  ]));
+  old(file);
+
+  let { scan, p } = await find(arcProj);
+  assert.ok(p && p.sessions.some((s) => s.id === Y), 'archived Codex session scanned');
+  const plan = cl.planClean(scan.projects, p);
+  const item = plan.items.find((x) => x.key === `s:codex:${Y}`)!;
+  assert.ok(item && item.shown.length === 1, 'archived rollout file included in plan');
+
+  const rec = cl.runClean(scan.projects, p, [`s:codex:${Y}`]);
+  assert.ok(!has(file), 'archived rollout moved into recycle bin');
+  await cl.purgeClean(rec.id);
+  ({ p } = await find(arcProj));
+  assert.equal(p, undefined, 'stays gone after Delete for good');
+});

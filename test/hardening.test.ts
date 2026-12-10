@@ -152,3 +152,29 @@ test('codexEntries: a [[skills.config]] line inside a multi-line string or array
   assert.equal(es[0]!.enabled, false);
   assert.ok(raw.slice(es[0]!.start).startsWith('[[skills.config]]\npath'));
 });
+
+test('adapters: symlinked Claude memory dir and Copilot session links are ignored', async () => {
+  const leakDir = path.join(home, 'LeakedNotes');
+  w(path.join(leakDir, 'secret.md'), '---\ndescription: leaked memory\n---\nsecret note\n');
+  const encProj = proj.replace(/[^a-zA-Z0-9]/g, '-');
+  fs.symlinkSync(leakDir, path.join(home, '.claude', 'projects', encProj, 'memory'));
+
+  // Copilot: a symlinked session folder and a real session with symlinked events.jsonl
+  const fakeCopilot = path.join(home, 'FakeCopilot');
+  w(path.join(fakeCopilot, 'workspace.yaml'), `cwd: ${proj}\nsummary: linked dir\n`);
+  fs.mkdirSync(path.join(home, '.copilot', 'session-state'), { recursive: true });
+  fs.symlinkSync(fakeCopilot, path.join(home, '.copilot', 'session-state', 'cop-link-dir'));
+
+  const realCop = path.join(home, '.copilot', 'session-state', 'cop-link-ev');
+  w(path.join(realCop, 'workspace.yaml'), `cwd: ${proj}\nsummary: real dir\n`);
+  w(path.join(home, 'secret-events.jsonl'), JSON.stringify({ type: 'user.message', timestamp: '2026-11-20T10:00:00Z', data: { content: 'secret copilot prompt' } }) + '\n');
+  fs.symlinkSync(path.join(home, 'secret-events.jsonl'), path.join(realCop, 'events.jsonl'));
+
+  const p = (await scanAll()).projects.find((x) => x.path === proj)!;
+  assert.equal(p.memory.length, 0, 'symlinked Claude memory/ dir is not read');
+  assert.ok(!p.sessions.some((s) => s.id === 'cop-link-dir'), 'symlinked Copilot session dir is ignored');
+  const cop = p.sessions.find((s) => s.id === 'cop-link-ev');
+  assert.ok(cop, 'real Copilot session dir still read');
+  assert.equal(cop.userMessages, 0, 'symlinked events.jsonl is not read');
+  assert.equal(cop.file, undefined);
+});

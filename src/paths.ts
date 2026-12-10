@@ -23,22 +23,41 @@ export function resetPaths(next: Map<string, string>): void {
 /** Canonical absolute path, or throws for values we refuse to treat as project paths. */
 export function normalize(p: unknown): string {
   if (typeof p !== 'string') throw new Error('non-string path');
-  const expanded = p.replace(/^~(?=$|\/)/, HOME);
+  const expanded = p.replace(/^~(?=$|[\\/])/, HOME);
   if (!path.isAbsolute(expanded)) throw new Error('relative path'); // never resolve against our own cwd
   let r = path.resolve(expanded);
-  r = r.length > 1 ? r.replace(/\/+$/, '') : r;
+  const root = path.parse(r).root;
+  r = r.length > root.length ? r.replace(/[\\/]+$/, '') : root;
+  if (process.platform === 'win32' && /^[a-z]:/.test(r)) r = r[0]!.toUpperCase() + r.slice(1);
   if (!validPath(r)) throw new Error('path with control characters');
-  // collapse /tmp vs /private/tmp and case variants on case-insensitive volumes
+  // collapse /tmp vs /private/tmp, symlinks and case variants — even when the folder itself was deleted
   let real = realCache.get(r);
   if (real === undefined) {
-    try {
-      real = fs.realpathSync.native(r);
-    } catch {
-      real = r;
-    }
+    real = realpathOrAncestor(r);
     realCache.set(r, real);
   }
   return real;
+}
+
+/** Realpath of `r`, or of its deepest existing ancestor with the missing tail put back on. */
+function realpathOrAncestor(r: string): string {
+  let cur = r;
+  const tail: string[] = [];
+  for (;;) {
+    const cached = realCache.get(cur);
+    if (cached !== undefined) return tail.length ? path.join(cached, ...tail.reverse()) : cached;
+    try {
+      const real = fs.realpathSync.native(cur);
+      realCache.set(cur, real);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (e: any) {
+      if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') return r;
+      const up = path.dirname(cur);
+      if (up === cur) return r;
+      tail.push(path.basename(cur));
+      cur = up;
+    }
+  }
 }
 
 /** The path a moved folder's leftovers (old prompts, old sessions) are listed under. */

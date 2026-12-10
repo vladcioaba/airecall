@@ -167,7 +167,15 @@ test('write lock: a lock with our own pid that nobody here holds, or an empty on
   fs.utimesSync(lock, past, past);
   assert.equal(withWriteLock('t', () => 2), 2);
   assert.ok(!fs.existsSync(lock));
-  assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((f) => f.includes('.stale')), [], 'nothing left aside');
+  assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((f) => f.includes('.stale') || f.includes('.break')), [], 'nothing left aside');
+});
+
+test('write lock: async lock reports its actual operation when busy', async () => {
+  const { withWriteLock, withWriteLockAsync } = await import('../src/store.ts');
+  await withWriteLockAsync('deleting from the recycle bin for good', async () => {
+    assert.throws(() => withWriteLock('other', () => 1), /deleting from the recycle bin for good/);
+    await assert.rejects(() => withWriteLockAsync('other', async () => 1), /deleting from the recycle bin for good/);
+  });
 });
 
 test('bin cache: a restore in the same millisecond as the delete is still seen', async () => {

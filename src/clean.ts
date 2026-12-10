@@ -192,7 +192,10 @@ function sessionFiles(s: Session): { files: string[]; lines: { file: string; fie
       break;
     }
     case 'codex':
-      if (s.file && !s.archived && path.basename(s.file).includes(id)) add(s.file, path.join(R.codex(), 'sessions'));
+      if (s.file && !s.archived && path.basename(s.file).includes(id)) {
+        add(s.file, path.join(R.codex(), 'sessions'));
+        add(s.file, path.join(R.codex(), 'archived_sessions'));
+      }
       lines.push({ file: path.join(R.codex(), 'history.jsonl'), field: 'session_id' });
       break;
     case 'copilot-cli':
@@ -278,12 +281,24 @@ function qwenDirsOf(p: Project): string[] {
   return [...new Set(p.sessions.filter((s) => s.tool === 'qwen' && s.file).map((s) => path.dirname(path.dirname(s.file!))))].filter((d) => inside(d, path.join(R.qwen(), 'projects')) && isDir(d));
 }
 
+/** Claude Code's per-folder directories (~/.claude/projects/<encoded>) holding this project's sessions or memory, including alternate spellings. */
+function claudeDirsOf(p: Project): string[] {
+  const base = path.resolve(R.claudeProjects());
+  const raw = [
+    path.join(base, encodeClaudePath(p.path)),
+    ...p.sessions.filter((s) => s.tool === 'claude' && s.file && !s.archived).map((s) => path.dirname(s.file!)),
+    ...p.memory.filter((m) => m.tool === 'claude' && m.path).map((m) => path.dirname(path.dirname(m.path))),
+  ];
+  return [...new Set(raw.map((d) => path.resolve(d)))].filter((d) => path.dirname(d) === base && !!fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory());
+}
+
 /**
- * `[projects."<path>"]` in Codex's config.toml: the header line as written, the block under it, and
- * where that block starts and ends in `raw`. Lines inside multi-line strings and multi-line arrays are
- * never taken for a table header, so a value that mentions one can't move the block's edges.
+ * Every `[projects."<path>"]` in Codex's config.toml matching `p`: the header line as written, the
+ * block under it, and where that block starts and ends in `raw`. Lines inside multi-line strings and
+ * multi-line arrays are never taken for a table header, so a value that mentions one can't move the
+ * block's edges.
  */
-export function codexBlock(raw: string, p: string | ((key: string) => boolean)): { header: string; block: string; start: number; end: number } | undefined {
+function codexBlocks(raw: string, p: string | ((key: string) => boolean)): { header: string; block: string; start: number; end: number }[] {
   const lines = raw.split('\n');
   const offsets: number[] = [];
   let at = 0;
@@ -293,6 +308,7 @@ export function codexBlock(raw: string, p: string | ((key: string) => boolean)):
   }
   const top = tomlTopLevel(lines);
   const isHeader = (i: number) => top[i] && /^\s*\[/.test(lines[i]!);
+  const out: { header: string; block: string; start: number; end: number }[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (!isHeader(i)) continue;
     const m = /^\s*\[\s*projects\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\]\s*(?:#.*)?$/.exec(lines[i]!);
@@ -308,9 +324,15 @@ export function codexBlock(raw: string, p: string | ((key: string) => boolean)):
     while (j < lines.length && !isHeader(j)) j++;
     const start = offsets[i]!;
     const end = j < lines.length ? offsets[j]! : raw.length;
-    return { header: lines[i]!, block: raw.slice(start, end).replace(/\n$/, ''), start, end };
+    out.push({ header: lines[i]!, block: raw.slice(start, end).replace(/\n$/, ''), start, end });
+    i = j - 1;
   }
-  return undefined;
+  return out;
+}
+
+/** First matching `[projects."<path>"]` block in Codex's config.toml, or undefined. */
+export function codexBlock(raw: string, p: string | ((key: string) => boolean)): { header: string; block: string; start: number; end: number } | undefined {
+  return codexBlocks(raw, p)[0];
 }
 
 /** What cleaning up `p` could remove. Writes nothing. */
@@ -382,19 +404,20 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   }
 
   // 3) what the tools keep about this folder in your home folder
-  const claudeDir = path.join(R.claudeProjects(), encodeClaudePath(root));
-  if (isDir(claudeDir)) {
-    const twins = projects.filter((q) => q.path !== root && encodeClaudePath(q.path) === encodeClaudePath(root));
-    const mem = safeList(path.join(claudeDir, 'memory')).filter((f) => f.endsWith('.md'));
+  const claudeDirs = claudeDirsOf(p);
+  if (claudeDirs.length) {
+    const mineDirs = new Set(claudeDirs);
+    const twins = projects.filter((q) => q !== p && claudeDirsOf(q).some((d) => mineDirs.has(d)));
+    const mem = claudeDirs.reduce((n, d) => n + safeList(path.join(d, 'memory')).filter((f) => f.endsWith('.md')).length, 0);
     items.push({
       key: 'h:claude-folder',
       group: 'home',
       tool: 'claude',
       needs: 'claude',
-      label: "Claude Code's folder for this project",
-      sub: [mem.length && `memory: ${mem.length} file${mem.length === 1 ? '' : 's'}`, 'and any session left in it'].filter(Boolean).join(', '),
-      shown: [tildify(claudeDir)],
-      bytes: size(claudeDir),
+      label: claudeDirs.length === 1 ? "Claude Code's folder for this project" : `Claude Code's folders for this project (${claudeDirs.length})`,
+      sub: [mem && `memory: ${mem} file${mem === 1 ? '' : 's'}`, 'and any session left in it'].filter(Boolean).join(', '),
+      shown: claudeDirs.map(tildify),
+      bytes: claudeDirs.reduce((n, d) => n + size(d), 0),
       on: !twins.length && !live.has('claude'),
       blocked: twins.length ? `Claude Code files ${twins.map((q) => tildify(q.path)).join(', ')} in the same folder` : live.has('claude') ? 'A Claude Code session is open here' : undefined,
     });
@@ -416,19 +439,20 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
     items.push({ key: 'h:claude-history', group: 'home', tool: 'claude', label: `${prompts.length} prompt${prompts.length === 1 ? '' : 's'} in Claude Code's prompt history`, sub: 'the ↑ list Claude Code shows in this folder (~/.claude/history.jsonl)', shown: ['~/.claude/history.jsonl'], bytes: prompts.reduce((n, x) => n + x.line.length + 1, 0), on: true });
   }
   const toml = path.join(R.codex(), 'config.toml');
-  const block = codexBlock(readText(toml) ?? '', mine);
-  if (block) items.push({ key: 'h:codex-config', group: 'home', tool: 'codex', label: 'Codex settings for this folder', sub: `its [projects] entry in ${tildify(toml)} (trust level)`, shown: [tildify(toml)], bytes: block.block.length, on: true });
+  const blocks = codexBlocks(readText(toml) ?? '', mine);
+  if (blocks.length) items.push({ key: 'h:codex-config', group: 'home', tool: 'codex', label: 'Codex settings for this folder', sub: `its [projects] entry in ${tildify(toml)} (trust level)`, shown: [tildify(toml)], bytes: blocks.reduce((n, b) => n + b.block.length, 0), on: true });
   const gem = geminiDirs(root);
   if (gem.length) {
     items.push({ key: 'h:gemini', group: 'home', tool: 'gemini', needs: 'gemini', label: "Gemini CLI's folder for this project", sub: 'chats, checkpoints and its projects.json entry', shown: gem.map((g) => tildify(g.dir)), bytes: gem.reduce((n, g) => n + size(g.dir), 0), on: !live.has('gemini'), blocked: live.has('gemini') ? 'A Gemini CLI session is open here' : undefined });
   }
-  for (const root2 of R.gemini()) {
-    const tf = path.join(root2, 'trustedFolders.json');
-    const trusted = readJson<any>(tf);
-    if (trusted && typeof trusted === 'object' && Object.keys(trusted).some(mine)) {
-      items.push({ key: 'h:gemini-trust', group: 'home', tool: 'gemini', label: 'Gemini CLI trust for this folder', sub: tildify(tf), shown: [tildify(tf)], bytes: 0, on: true });
-      break;
-    }
+  const gemTrust = R.gemini()
+    .map((r) => path.join(r, 'trustedFolders.json'))
+    .filter((tf) => {
+      const trusted = readJson<any>(tf);
+      return !!trusted && typeof trusted === 'object' && Object.keys(trusted).some(mine);
+    });
+  if (gemTrust.length) {
+    items.push({ key: 'h:gemini-trust', group: 'home', tool: 'gemini', label: 'Gemini CLI trust for this folder', sub: gemTrust.map(tildify).join(', '), shown: gemTrust.map(tildify), bytes: 0, on: true });
   }
   const qwenDirs = qwenDirsOf(p);
   if (qwenDirs.length) {
@@ -696,7 +720,7 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
     for (const it of items.filter((x) => x.group === 'home')) {
       switch (it.key) {
         case 'h:claude-folder':
-          park(path.join(R.claudeProjects(), encodeClaudePath(p.path)));
+          for (const d of claudeDirsOf(p)) park(d);
           break;
         case 'h:claude-json':
           dropKeys(R.claudeJson(), ['projects']);

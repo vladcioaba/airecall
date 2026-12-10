@@ -284,7 +284,7 @@ function lockHolder(file = LOCK): { pid?: number; at?: number; what?: string; mt
   }
 }
 
-let asyncHeld = false; // held by an async job (claude plugin …) across awaits
+let asyncHeld: string | undefined; // held by an async job (claude plugin …, Delete for good) across awaits
 let myAt = 0; // our lock's `at`, so release only removes our own
 
 const busy = (h?: { pid?: number; what?: string }) =>
@@ -369,7 +369,7 @@ export function withWriteLock<T>(what: string, fn: () => T): T {
       lockDepth--;
     }
   }
-  if (asyncHeld) throw busy({ pid: process.pid, what: 'running a claude plugin command' });
+  if (asyncHeld) throw busy({ pid: process.pid, what: asyncHeld });
   acquire(what);
   lockDepth = 1;
   try {
@@ -380,15 +380,15 @@ export function withWriteLock<T>(what: string, fn: () => T): T {
   }
 }
 
-/** The same for work that awaits (a `claude plugin …` run): nothing else in this process writes meanwhile. */
+/** The same for work that awaits (a `claude plugin …` or `agy …` run): nothing else in this process writes meanwhile. */
 export async function withWriteLockAsync<T>(what: string, fn: () => Promise<T>): Promise<T> {
-  if (asyncHeld || lockDepth > 0) throw busy({ pid: process.pid, what: 'changing things' });
+  if (asyncHeld || lockDepth > 0) throw busy({ pid: process.pid, what: asyncHeld ?? 'changing things' });
   acquire(what);
-  asyncHeld = true;
+  asyncHeld = what;
   try {
     return await fn();
   } finally {
-    asyncHeld = false;
+    asyncHeld = undefined;
     release();
   }
 }

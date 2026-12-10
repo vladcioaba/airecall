@@ -11,10 +11,13 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
   for (const id of readdir(ROOT)) {
     if (!validSessionId(id)) continue; // the folder name becomes a `copilot --resume <id>` argument
     const dir = join(ROOT, id);
+    if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
     const ws = parseFlatYaml(ownText(join(dir, 'workspace.yaml'), 64 * 1024) ?? '');
     const cwd = ws.git_root || ws.cwd;
     if (!cwd) continue;
 
+    const eventsPath = join(dir, 'events.jsonl');
+    const hasEvents = !!fs.lstatSync(eventsPath, { throwIfNoEntry: false })?.isFile();
     const s: Session = {
       tool: 'copilot-cli',
       id,
@@ -26,7 +29,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
       assistantMessages: 0,
       toolCalls: 0,
       topTools: dict(),
-      file: join(dir, 'events.jsonl'),
+      file: hasEvents ? eventsPath : undefined,
     };
     const models = new Set<string>();
     let outputTokens = 0;
@@ -36,7 +39,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
     const tracker = new ToolTracker();
     const activity = new Activity();
 
-    await eachJsonl(join(dir, 'events.jsonl'), (e) => {
+    if (hasEvents) await eachJsonl(eventsPath, (e) => {
       const ts = toMs(e.timestamp);
       activity.tick(ts);
       if (ts) {
@@ -125,7 +128,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
 }
 
 async function readTodos(dbPath: string): Promise<Todo[]> {
-  if (!stat(dbPath)) return [];
+  if (!fs.lstatSync(dbPath, { throwIfNoEntry: false })?.isFile()) return [];
   try {
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(dbPath, { readOnly: true });
