@@ -176,6 +176,7 @@ mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: in
 .mem .mdesc { grid-column: 2 / 4; color: var(--muted); font-size: 13px; }
 .mem .mtime { color: var(--faint); font-size: 12px; }
 .mem[open] summary { border-bottom: 1px solid var(--line); }
+.mem .mem-actions { display: flex; justify-content: flex-end; padding: 8px 14px 0; }
 .t-project { --c: var(--m-project); } .t-feedback { --c: var(--m-feedback); } .t-user { --c: var(--m-user); }
 .t-reference { --c: var(--m-reference); } .t-index, .t-other { --c: var(--m-index); }
 

@@ -34,9 +34,9 @@ const AGENT_DIRS = ['.claude', '.codex', '.gemini', '.qwen', '.kimi-code', '.kim
 const AGENT_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'GEMINI.md', 'QWEN.md', '.mcp.json', '.github/copilot-instructions.md', '.cursorrules', '.windsurfrules', '.aider.conf.yml', '.aider.chat.history.md', '.aider.input.history'];
 
 export interface CleanItem {
-  /** s:<tool>:<id> | p:<relative path> | h:<what> */
+  /** s:<tool>:<id> | p:<relative path> | h:<what> | m:<memory file name> */
   key: string;
-  group: 'session' | 'project' | 'home';
+  group: 'session' | 'project' | 'home' | 'memory';
   tool?: string;
   label: string;
   sub?: string;
@@ -66,6 +66,8 @@ type Op =
   /** `session`: s:<tool>:<id> when the file belongs to a conversation (to save copies from the bin) */
   | { kind: 'file'; from: string; backup: string; session?: string }
   | { kind: 'lines'; file: string; backup: string; count: number }
+  /** lines taken out of a markdown file (a memory note's line in MEMORY.md): put back at the end */
+  | { kind: 'md-lines'; file: string; lines: string[] }
   | { kind: 'json-key'; file: string; keys: string[]; value: string }
   | { kind: 'json-list'; file: string; key: string; value: string }
   | { kind: 'toml'; file: string; header: string; block: string }
@@ -95,6 +97,8 @@ export interface CleanRecord {
   sessions: number;
   project: number;
   home: number;
+  /** memory notes deleted one by one */
+  memory: number;
   bytes: number;
   backup: string;
   /** conversations still waiting for their tool to delete them (Delete for good) */
@@ -106,6 +110,8 @@ export interface CleanRecord {
 }
 
 const isDir = (p: string) => !!fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
+/** a memory note's file name: no path parts, no control characters */
+const MEMORY_NOTE = /^[^/\\\x00-\x1f]{1,200}\.md$/;
 const isLink = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink();
 const exists = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false });
 const inside = (child: string, parent: string) => child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
@@ -443,6 +449,21 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       blocked: twins.length ? `Claude Code files ${twins.map((q) => tildify(q.path)).join(', ')} in the same folder` : live.has('claude') ? 'A Claude Code session is open here' : undefined,
     });
   }
+  // Claude Code's memory notes, one by one (a folder like ~/Work can hold notes of several projects).
+  // Unticked to start with: Claude Code's folder above takes them all.
+  const notes = new Map<string, { files: string[]; bytes: number }>();
+  for (const d of claudeDirs)
+    for (const name of safeList(path.join(d, 'memory'))) {
+      const f = path.join(d, 'memory', name);
+      if (!MEMORY_NOTE.test(name) || name === 'MEMORY.md' || !fs.lstatSync(f, { throwIfNoEntry: false })?.isFile()) continue;
+      const n = notes.get(name) ?? notes.set(name, { files: [], bytes: 0 }).get(name)!;
+      n.files.push(f);
+      n.bytes += size(f);
+    }
+  for (const [name, n] of [...notes].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const m = p.memory.find((x) => x.tool === 'claude' && n.files.includes(x.path));
+    items.push({ key: `m:${name}`, group: 'memory', tool: 'claude', label: name, sub: [m?.type, m?.description].filter(Boolean).join(': ') || undefined, shown: n.files.map(tildify), bytes: n.bytes, on: false, end: m?.mtime });
+  }
   const cfgRaw = readText(R.claudeJson(), 64 * 1024 * 1024);
   let cfg: any;
   try {
@@ -738,6 +759,26 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[], saved
       park(full);
     }
 
+    // memory notes one by one (Claude Code's folder, if picked too, takes them all anyway), with their line in MEMORY.md
+    if (!items.some((x) => x.key === 'h:claude-folder'))
+      for (const it of items.filter((x) => x.group === 'memory')) {
+        const name = it.key.slice(2);
+        if (!MEMORY_NOTE.test(name) || name === 'MEMORY.md') continue;
+        for (const d of claudeDirsOf(p)) {
+          const f = path.join(d, 'memory', name);
+          if (!fs.lstatSync(f, { throwIfNoEntry: false })?.isFile()) continue;
+          park(f);
+          const index = path.join(d, 'memory', 'MEMORY.md');
+          const text = readText(index, 4 * 1024 * 1024);
+          if (text === undefined) continue;
+          const all = text.split('\n');
+          const gone = all.filter((l) => l.includes(`](${name})`));
+          if (!gone.length) continue;
+          replaceFile(index, all.filter((l) => !l.includes(`](${name})`)).join('\n'), undefined, 'refuse');
+          done({ kind: 'md-lines', file: index, lines: gone });
+        }
+      }
+
     // home folder
     for (const it of items.filter((x) => x.group === 'home')) {
       switch (it.key) {
@@ -814,7 +855,7 @@ function record(m: Manifest, dir: string): CleanRecord {
   const count = (g: string) => m.items.filter((x) => x.group === g).length;
   const pending = m.ops.filter((o) => o.kind === 'pending' && !o.gone).length;
   const saved = new Set(Array.isArray(m.saved) ? m.saved : []);
-  return { id: m.id, path: m.path, shown: tildify(m.path), at: m.at, undone: m.undone, sessions: count('session'), project: count('project'), home: count('home'), bytes: m.bytes, backup: tildify(dir), pending, labels: m.items.slice(0, 50).map((x) => x.label), saved: m.items.filter((x) => x.group === 'session' && saved.has(x.key)).length };
+  return { id: m.id, path: m.path, shown: tildify(m.path), at: m.at, undone: m.undone, sessions: count('session'), project: count('project'), home: count('home'), memory: count('memory'), bytes: m.bytes, backup: tildify(dir), pending, labels: m.items.slice(0, 50).map((x) => x.label), saved: m.items.filter((x) => x.group === 'session' && saved.has(x.key)).length };
 }
 
 /** Put things back, newest first. Something that is back already (or was recreated) is left as it is. */
@@ -834,6 +875,15 @@ function undoOps(m: Manifest): string[] {
         case 'lines':
           restoreLines(op.file, fs.readFileSync(op.backup, 'utf8').split('\n').filter(Boolean));
           break;
+        case 'md-lines': {
+          const cur = readText(op.file, 4 * 1024 * 1024) ?? '';
+          const back = op.lines.filter((l) => !cur.split('\n').includes(l));
+          if (back.length) {
+            fs.mkdirSync(path.dirname(op.file), { recursive: true, mode: 0o700 });
+            replaceFile(op.file, (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + back.join('\n') + '\n', undefined, 'refuse');
+          }
+          break;
+        }
         case 'json-key':
           if (!exists(op.file)) skipped.push(`${tildify(op.file)}: gone`);
           else if (!editJson(op.file, (o) => {

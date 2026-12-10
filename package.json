@@ -1,6 +1,6 @@
 {
   "name": "@walshard/airecall",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "mcpName": "io.github.vladcioaba/airecall",
   "description": "AI Recall: local dashboard, CLI and read-only MCP server to find, resume, search, hand off and monitor AI coding projects (Claude Code, Codex, Copilot, Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code, Goose, Cline).",
   "keywords": [
@@ -55,7 +55,7 @@
     "SECURITY.md",
     "llms.txt",
     "server.json",
-    "skills/"
+    "plugin/skills/"
   ],
   "engines": {
     "node": ">=22.13"

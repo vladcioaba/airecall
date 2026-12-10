@@ -3,6 +3,17 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.27 (2026-12-10)
+
+- **Delete a memory note on its own**: a **Delete** button on each Claude Code memory note (Memory tab),
+  and the notes one by one in Clean up / Delete (`--items m:<file>`). The note and its line in
+  `MEMORY.md` go to the recycle bin; Restore puts both back. For folders like `~/Work` that hold notes of
+  several projects.
+- **Claude Code plugin**: `/plugin install airecall --marketplace vladcioaba/airecall` installs the skill
+  and the read-only MCP server.
+- `airecall move … --dry-run` marks what moves (■) and what stays (□), instead of listing every memory
+  file as if all of them moved.
+
 ## 0.1.26 (2026-12-10)
 
 - **Archive**: keep conversations outside the AI tools, readable and ready to put back. *Archive

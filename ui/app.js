@@ -363,6 +363,7 @@ function memCard(m) {
         <span class="mtime">${rel(m.mtime)}</span>
         ${m.description ? `<span class="mdesc">${esc(m.description)}</span>` : ''}
       </summary>
+      ${m.tool === 'claude' && m.name !== 'MEMORY.md' ? `<div class="mem-actions"><button class="btn small del-btn" data-act="del-mem" data-name="${esc(m.name)}" title="Move this note to the recycle bin and take its line out of MEMORY.md. Restore puts both back.">Delete</button></div>` : ''}
       <div class="md">${md(m.content)}</div>
     </details>`;
 }
@@ -1149,6 +1150,9 @@ $('#detail').addEventListener('click', async (e) => {
     case 'del-session':
       deleteSession(p, b.dataset.tool, b.dataset.session, b);
       break;
+    case 'del-mem':
+      deleteMemory(p, b.dataset.name, b);
+      break;
     case 'archive':
       showArchiveSessions(p);
       break;
@@ -1566,6 +1570,7 @@ function renderCleanPlan(pl, recent) {
     ${sec('session', 'Sessions', 'No sessions AI Recall can delete.')}
     ${pl.exists ? sec('project', 'In the project folder', 'No agent folders or files in it.') : ''}
     ${sec('home', 'In your home folder', '')}
+    ${sec('memory', "Claude Code's memory notes, one by one", '')}
     <ul class="mv-notes small">${pl.notCleaned.map((x) => `<li class="muted">${esc(x)}</li>`).join('')}</ul>
     ${pl.items.some((x) => x.group === 'session' && x.shown.length) ? `<label class="mv-row cl-keep"><input type="checkbox" id="cl-keep"><span><span class="cl-line"><b>Keep a copy of the conversations</b></span><span class="s-sub">in the archive (${esc(state.archiveDir)}): a readable .md and the exact files, so you can read them or put them back even after the recycle bin is emptied</span></span></label>` : ''}
     <p id="cl-warn" class="small warn-text" hidden></p>
@@ -1583,7 +1588,7 @@ function cleanForTool(tool) {
   document.querySelectorAll('[data-act="cl-tool"]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tool === (own ? tool : ''))));
   for (const box of document.querySelectorAll('.cl-i:not(:disabled)')) {
     const item = pl.items.find((i) => i.key === box.value);
-    box.checked = tool ? own && box.dataset.group !== 'project' && box.dataset.tool === tool : !!item?.on;
+    box.checked = tool ? own && box.dataset.group !== 'project' && box.dataset.group !== 'memory' && box.dataset.tool === tool : !!item?.on;
   }
   const name = TOOL_LABEL[tool] ?? tool;
   const note = $('#cl-tool-note');
@@ -1594,7 +1599,7 @@ function cleanForTool(tool) {
 }
 
 function cleanWhat(c) {
-  return [c.sessions && `${c.sessions} session${c.sessions === 1 ? '' : 's'}`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`].filter(Boolean).join(', ') + (c.bytes ? ` (${bytes(c.bytes)})` : '');
+  return [c.sessions && `${c.sessions} session${c.sessions === 1 ? '' : 's'}`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`, c.memory && `${c.memory} memory note${c.memory === 1 ? '' : 's'}`].filter(Boolean).join(', ') + (c.bytes ? ` (${bytes(c.bytes)})` : '');
 }
 
 function cleanCount() {
@@ -1603,7 +1608,7 @@ function cleanCount() {
   const on = [...document.querySelectorAll('.cl-i:checked')];
   const n = (g) => on.filter((x) => x.dataset.group === g).length;
   const size = on.reduce((t, x) => t + (state.clean.plan.items.find((i) => i.key === x.value)?.bytes ?? 0), 0);
-  c.textContent = on.length ? `Deletes ${cleanWhat({ sessions: n('session'), project: n('project'), home: n('home'), bytes: size })}` : 'Nothing selected';
+  c.textContent = on.length ? `Deletes ${cleanWhat({ sessions: n('session'), project: n('project'), home: n('home'), memory: n('memory'), bytes: size })}` : 'Nothing selected';
   $('[data-act="cl-go"]').disabled = !on.length;
   // what the conversations' text becomes: the bin keeps it until Delete for good, a kept copy keeps it after
   const conv = on.filter((x) => x.dataset.group === 'session' && state.clean.plan.items.find((i) => i.key === x.value)?.shown.length);
@@ -1613,8 +1618,8 @@ function cleanCount() {
     const cb = conv.reduce((t, x) => t + (state.clean.plan.items.find((i) => i.key === x.value)?.bytes ?? 0), 0);
     w.hidden = !conv.length;
     w.textContent = !conv.length ? '' : keep
-      ? `${conv.length} conversation${conv.length === 1 ? '' : 's'} (${bytes(cb)}) go to the recycle bin, and a copy stays in the archive.`
-      : `${conv.length} conversation${conv.length === 1 ? '' : 's'} (${bytes(cb)}) go to the recycle bin. Restore brings them back; after Delete for good they can't be read or resumed. Tick "Keep a copy" to keep them anyway.`;
+      ? `${conv.length} conversation${conv.length === 1 ? ' (' + bytes(cb) + ') goes' : 's (' + bytes(cb) + ') go'} to the recycle bin, and a copy stays in the archive.`
+      : `${conv.length} conversation${conv.length === 1 ? ' (' + bytes(cb) + ') goes' : 's (' + bytes(cb) + ') go'} to the recycle bin. Restore brings them back; after Delete for good they can't be read or resumed. Tick "Keep a copy" to keep them anyway.`;
   }
 }
 
@@ -1708,6 +1713,21 @@ async function deleteSession(p, tool, sid, b) {
   const d = await r.json();
   state.lastBinned = d.id;
   toast(`Moved to the recycle bin${d.pending ? '; its tool deletes it when you delete it for good' : ''}. u restores it · b opens the bin`);
+  await load(true);
+  if (d.projectId) select(d.projectId);
+  else cleared(p.name);
+}
+
+async function deleteMemory(p, name, b) {
+  b.disabled = true;
+  const r = await api('/api/clean', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, items: [`m:${name}`] }) }).catch(() => null);
+  if (!r?.ok) {
+    b.disabled = false;
+    return toast(r ? `Not deleted: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  const d = await r.json();
+  state.lastBinned = d.id;
+  toast(`${name} moved to the recycle bin. u restores it · b opens the bin`);
   await load(true);
   if (d.projectId) select(d.projectId);
   else cleared(p.name);

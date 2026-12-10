@@ -1,0 +1,15 @@
+{
+  "name": "airecall",
+  "description": "AI Recall: one local overview of all your AI coding sessions.",
+  "owner": {
+    "name": "Walshard",
+    "url": "https://github.com/vladcioaba"
+  },
+  "plugins": [
+    {
+      "name": "airecall",
+      "source": "./plugin",
+      "description": "Your AI coding history across Claude Code, Codex, Copilot, Gemini CLI, Antigravity and more: find projects, search past prompts, read transcripts, costs, health. Local and read-only."
+    }
+  ]
+}

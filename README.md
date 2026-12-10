@@ -252,11 +252,26 @@ Claude Desktop / Cursor / Windsurf / VS Code (`mcpServers`):
 Exposed tools (all marked `readOnlyHint: true`, local only, redacted; never deletes, moves or edits anything):
 `list_projects`, `get_project`, `search_history`, `get_history`, `get_stats`, `get_health`, `get_timesheet`,
 `list_skills`, `get_session_trace`, `get_transcript` (a conversation as markdown, archived ones too).
-The server is listed in the MCP Registry metadata as `io.github.vladcioaba/airecall` (`server.json`).
+It is listed in the [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.vladcioaba/airecall) as `io.github.vladcioaba/airecall`.
 
-### Agent Skill (`skills/airecall/SKILL.md`)
+### Claude Code plugin
 
-For agents that load `SKILL.md` files (Claude Code, Codex, Copilot, Antigravity, OpenCode), the repository ships a ready-to-install skill at [`skills/airecall/SKILL.md`](skills/airecall/SKILL.md). Copy it into `~/.claude/skills/airecall/` or `~/.agents/skills/airecall/` so your agent automatically knows when and how to query your past projects, transcripts and costs.
+The skill and the MCP server in one install (Claude Code 2.1.275 or later):
+
+```
+/plugin install airecall --marketplace vladcioaba/airecall
+```
+
+Or in two steps: `/plugin marketplace add vladcioaba/airecall`, then `/plugin install airecall@airecall`.
+Claude then knows when to look up your past work (`/airecall:airecall`), and gets the read-only MCP tools
+(started with `npx -y @walshard/airecall mcp`, so Node 22.13+ is needed).
+
+### Agent Skill (`plugin/skills/airecall/SKILL.md`)
+
+For other agents that load `SKILL.md` files (Codex, Copilot, Antigravity, OpenCode), copy
+[`plugin/skills/airecall/SKILL.md`](plugin/skills/airecall/SKILL.md) into `~/.agents/skills/airecall/`
+(or `~/.claude/skills/airecall/` without the plugin), so your agent knows when and how to query your past
+projects, transcripts and costs.
 
 ## Agent observability
 
@@ -447,7 +462,8 @@ src/resume.ts          the single validated builder for resume commands / shell 
 src/server.ts          localhost API + static UI
 src/mcp.ts             read-only MCP server over stdio (JSON-RPC 2.0)
 src/archive.ts         the conversation archive: readable transcript.md + exact files, put back
-skills/airecall/       Agent Skill (SKILL.md) for Claude Code, Codex, Copilot and other clients
+plugin/                Claude Code plugin (skill + MCP server); .claude-plugin/marketplace.json lists it
+plugin/skills/airecall/  Agent Skill (SKILL.md) for Claude Code, Codex, Copilot and other clients
 test/                  node:test smoke + security regression tests on synthetic data
 ui/                    dashboard (vanilla JS, no CDN)
 ```

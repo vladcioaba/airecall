@@ -1,0 +1,35 @@
+{
+  "name": "airecall",
+  "displayName": "AI Recall",
+  "version": "0.1.27",
+  "description": "Your AI coding history across Claude Code, Codex, Copilot, Gemini CLI, Antigravity and more: find projects, search past prompts, read transcripts, costs, health. Local and read-only.",
+  "author": {
+    "name": "Walshard",
+    "url": "https://github.com/vladcioaba"
+  },
+  "homepage": "https://github.com/vladcioaba/airecall#readme",
+  "repository": "https://github.com/vladcioaba/airecall",
+  "license": "MIT",
+  "keywords": [
+    "history",
+    "sessions",
+    "transcripts",
+    "search",
+    "cost",
+    "mcp",
+    "claude-code",
+    "codex",
+    "copilot",
+    "gemini-cli"
+  ],
+  "mcpServers": {
+    "airecall": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@walshard/airecall",
+        "mcp"
+      ]
+    }
+  }
+}

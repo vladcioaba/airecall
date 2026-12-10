@@ -541,14 +541,16 @@ async function main(argv: string[]): Promise<void> {
       w(`${bold('Move')} ${tildify(from)} → ${tildify(to)}`);
       for (const x of plan.problems) w(red(`  ✗ ${x}`));
       w(`  folder: ${plan.folderNote}`);
-      for (const s of plan.sessions) w(`  session ${s.id}  ${oneLine(s.title ?? '', 60)}${s.live ? red('  (open: close it first)') : ''}`);
-      for (const m of plan.memory) w(`  memory  ${m.name}${m.conflict ? red('  (the new folder has one by that name)') : ''}`);
-      for (const x of plan.notMoved) w(dim(`  · ${x}`));
-      if (plan.problems.length) return process.exit(1);
       const whole = flags.has('--files') || plan.alreadyMoved;
       const list = (v: string | undefined, all: string[]) => (v === undefined ? (whole ? all : []) : v === 'all' ? all : v.split(',').map((x) => x.trim()).filter(Boolean));
       const sessions = list(opt('--sessions'), plan.sessions.filter((s) => !s.live).map((s) => s.id));
       const memory = list(opt('--memory'), plan.memory.filter((m) => !m.conflict).map((m) => m.name));
+      // ■ moves, □ stays where it is
+      const box = (on: boolean) => (on ? '■' : dim('□'));
+      for (const s of plan.sessions) w(`  ${box(sessions.includes(s.id))} session ${s.id}  ${oneLine(s.title ?? '', 60)}${s.live ? red('  (open: close it first)') : ''}`);
+      for (const m of plan.memory) w(`  ${box(memory.includes(m.name))} memory  ${m.name}${m.conflict ? red('  (the new folder has one by that name)') : ''}`);
+      for (const x of plan.notMoved) w(dim(`  · ${x}`));
+      if (plan.problems.length) return process.exit(1);
       if (!flags.has('--files') && !sessions.length && !memory.length) return fail('nothing to move: add --files, or pick --sessions and --memory (ids above, or "all")');
       if (flags.has('--dry-run')) return void w(dim(`\ndry run: would move ${[flags.has('--files') && 'the folder', `${sessions.length} sessions`, `${memory.length} memory files`].filter(Boolean).join(', ')}`));
       try {
@@ -565,8 +567,8 @@ async function main(argv: string[]): Promise<void> {
     case 'clean': {
       const cl = await import('./clean.ts');
       const w = (s: string) => process.stdout.write(s + '\n');
-      const what = (c: { sessions: number; project: number; home: number; bytes: number }) =>
-        [c.sessions && `${c.sessions} sessions`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`].filter(Boolean).join(', ') + ` (${size(c.bytes)})`;
+      const what = (c: { sessions: number; project: number; home: number; memory?: number; bytes: number }) =>
+        [c.sessions && `${c.sessions} sessions`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`, c.memory && `${c.memory} memory note${c.memory === 1 ? '' : 's'}`].filter(Boolean).join(', ') + ` (${size(c.bytes)})`;
       if (flags.has('--list')) {
         const list = cl.listCleans(5000).filter((c) => !c.undone);
         if (!list.length) return void w(dim('The recycle bin is empty.'));
@@ -623,7 +625,7 @@ async function main(argv: string[]): Promise<void> {
       if (!keys.length) return void w(dim('\nnothing to delete'));
       const keep = flags.has('--keep') || flags.has('--keep-transcripts');
       const convs = keys.filter((k) => k.startsWith('s:') && plan.items.find((x) => x.key === k)?.shown.length).length;
-      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'}${only !== undefined ? `: ${keys.join(', ')}` : ' (■ by default; pick with --items or --tool)'}. Add --yes to do it.`) + (convs && !keep ? dim(`\n${convs} conversation${convs === 1 ? '' : 's'} go to the recycle bin; after --purge they can't be read or resumed. Add --keep to copy them to the archive first.`) : ''));
+      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'}${only !== undefined ? `: ${keys.join(', ')}` : ' (■ by default; pick with --items or --tool)'}. Add --yes to do it.`) + (convs && !keep ? dim(`\n${convs} conversation${convs === 1 ? ' goes' : 's go'} to the recycle bin; after --purge they can't be read or resumed. Add --keep to copy them to the archive first.`) : ''));
       const { archiveSessions, deleteArchived } = await import('./archive.ts');
       let kept;
       try {

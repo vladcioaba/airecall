@@ -89,11 +89,13 @@ test('plan lists sessions, agent folders and home references; touches nothing', 
   const keys = plan.items.map((x) => x.key).sort();
   assert.deepEqual(keys, [
     'h:claude-folder', 'h:claude-history', 'h:claude-json', 'h:codex-config',
+    'm:note.md',
     'p:.claude', 'p:CLAUDE.md',
     `s:claude:${A}`, `s:claude:${B}`, `s:codex:${X}`,
   ].sort());
   const item = (k: string) => plan.items.find((x) => x.key === k)!;
   assert.equal(item('p:CLAUDE.md').on, false, 'instruction files are not ticked by default');
+  assert.equal(item('m:note.md').on, false, 'memory notes one by one: unticked (the Claude Code folder takes them)');
   assert.equal(item('p:.claude').on, true);
   assert.equal(item('h:claude-folder').needs, 'claude');
   assert.match(item('h:claude-history').label, /^2 prompts/);

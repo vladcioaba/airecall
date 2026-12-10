@@ -55,10 +55,9 @@ register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it)
 
 ## Release
 
-1. Bump the version in `package.json`, `server.json` (twice) and `packages/airecall/package.json`
-   (version and its `@walshard/airecall` dependency). `test/release.test.ts` fails if any disagree.
+1. Bump the version in `package.json`, `server.json` (twice) and `plugin/.claude-plugin/plugin.json`.
+   `test/release.test.ts` fails if they disagree. (The plain npm name `airecall` is refused by npm as too similar to `ai-recall`.)
 2. Add the release to `CHANGELOG.md`.
 3. `npm test`, commit, tag `vX.Y.Z`, push.
-4. `npm publish` the main package, then `npm publish` in `packages/airecall` (the short name pins the
-   same version, so it goes second).
+4. `npm publish --ignore-scripts --auth-type=web`.
 5. MCP Registry (after npm has the version): `mcp-publisher login github`, `mcp-publisher publish`.
