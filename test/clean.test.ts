@@ -315,3 +315,32 @@ test('archived Codex sessions in archived_sessions/ are cleaned and do not retur
   ({ p } = await find(arcProj));
   assert.equal(p, undefined, 'stays gone after Delete for good');
 });
+
+test('Copilot session without events.jsonl is still deleted and stays gone', async () => {
+  const copProj = path.join(home, 'Work', 'CopilotNoEvents');
+  fs.mkdirSync(copProj, { recursive: true });
+  const Z = '99999999-1111-4111-8111-999999999999';
+  const dir = path.join(home, '.copilot', 'session-state', Z);
+  const ws = w(path.join(dir, 'workspace.yaml'), `id: ${Z}\ncwd: ${copProj}\nsummary: Empty chat\ncreated_at: ${at(0)}\nupdated_at: ${at(1)}\n`);
+  old(ws);
+
+  let { scan, p } = await find(copProj);
+  assert.ok(p && p.sessions.some((s) => s.id === Z && !s.file), 'Copilot session without events.jsonl scanned');
+  const plan = cl.planClean(scan.projects, p);
+  const item = plan.items.find((x) => x.key === `s:copilot-cli:${Z}`)!;
+  assert.ok(item && item.shown.length === 1, 'session-state/<id> folder included in plan');
+
+  const rec = cl.runClean(scan.projects, p, [`s:copilot-cli:${Z}`]);
+  assert.ok(!has(dir), 'session-state/<id> folder moved to recycle bin');
+  ({ p } = await find(copProj));
+  assert.equal(p, undefined, 'project leaves the list after Delete');
+
+  cl.undoClean(rec.id);
+  assert.ok(has(ws), 'session-state/<id> folder restored');
+  ({ scan, p } = await find(copProj));
+  assert.ok(p && p.sessions.some((s) => s.id === Z), 'restored session listed again');
+  const rec2 = cl.runClean(scan.projects, p, [`s:copilot-cli:${Z}`]);
+  await cl.purgeClean(rec2.id);
+  ({ p } = await find(copProj));
+  assert.equal(p, undefined, 'stays gone after Delete for good');
+});

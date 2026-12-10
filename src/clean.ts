@@ -199,7 +199,10 @@ function sessionFiles(s: Session): { files: string[]; lines: { file: string; fie
       lines.push({ file: path.join(R.codex(), 'history.jsonl'), field: 'session_id' });
       break;
     case 'copilot-cli':
-      if (s.file && !s.archived && path.basename(path.dirname(s.file)) === id) add(path.dirname(s.file), path.join(R.copilot(), 'session-state'));
+      if (!s.archived) {
+        const root = path.join(R.copilot(), 'session-state');
+        add(s.file && path.basename(path.dirname(s.file)) === id ? path.dirname(s.file) : path.join(root, id), root);
+      }
       break;
     case 'gemini':
       if (s.file && !s.archived) for (const root of R.gemini()) add(s.file, path.join(root, 'tmp'));

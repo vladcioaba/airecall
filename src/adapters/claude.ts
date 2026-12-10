@@ -22,21 +22,13 @@ export async function scanClaude(): Promise<Contribution[]> {
   // 1) Transcripts (real cwd is inside each record; folder names are lossy)
   for (const dir of readdir(PROJECTS)) {
     const full = join(PROJECTS, dir);
-    if (!fs.lstatSync(full, { throwIfNoEntry: false })?.isDirectory()) continue;
     for (const f of readdir(full)) {
       if (!f.endsWith('.jsonl')) continue;
-      const file = join(full, f);
-      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-      const s = await parseTranscript(file);
+      const s = await parseTranscript(join(full, f));
       if (!s) continue;
       // subagent transcripts live in <session>/subagents/*.jsonl and bill to the parent session
-      const sessDir = join(full, f.replace(/\.jsonl$/, ''));
-      const subDir = join(sessDir, 'subagents');
-      if (fs.lstatSync(sessDir, { throwIfNoEntry: false })?.isDirectory() && fs.lstatSync(subDir, { throwIfNoEntry: false })?.isDirectory())
-        for (const sf of readdir(subDir)) {
-          const sub = join(subDir, sf);
-          if (sf.endsWith('.jsonl') && fs.lstatSync(sub, { throwIfNoEntry: false })?.isFile()) await parseTranscript(sub, s);
-        }
+      const subDir = join(full, f.replace(/\.jsonl$/, ''), 'subagents');
+      for (const sf of readdir(subDir)) if (sf.endsWith('.jsonl')) await parseTranscript(join(subDir, sf), s);
       finishSkills(s);
       Object.assign(s.session, s.tracker.result(), { activeDaily: s.activity.result() });
       if (s.skills.names.size && s.session.skills) {
@@ -87,11 +79,9 @@ export async function scanClaude(): Promise<Contribution[]> {
   }
 
   // 4) Memory dirs: ~/.claude/projects/<encoded>/memory/*.md
+  // A symlinked memory/ folder is followed (people sync memory that way); symlinked .md files inside are still refused below.
   for (const dir of readdir(PROJECTS)) {
-    const projDir = join(PROJECTS, dir);
-    if (!fs.lstatSync(projDir, { throwIfNoEntry: false })?.isDirectory()) continue;
-    const memDir = join(projDir, 'memory');
-    if (!fs.lstatSync(memDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const memDir = join(PROJECTS, dir, 'memory');
     const files = readdir(memDir).filter((f) => f.endsWith('.md'));
     if (!files.length) continue;
     const real = encodedToPath.get(dir) ?? guessPathFromEncoded(dir);

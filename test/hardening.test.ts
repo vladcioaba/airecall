@@ -153,11 +153,13 @@ test('codexEntries: a [[skills.config]] line inside a multi-line string or array
   assert.ok(raw.slice(es[0]!.start).startsWith('[[skills.config]]\npath'));
 });
 
-test('adapters: symlinked Claude memory dir and Copilot session links are ignored', async () => {
-  const leakDir = path.join(home, 'LeakedNotes');
-  w(path.join(leakDir, 'secret.md'), '---\ndescription: leaked memory\n---\nsecret note\n');
+test('adapters: symlinked Claude memory dir is followed (symlinked .md inside refused); Copilot links are ignored', async () => {
+  const syncedMem = path.join(home, 'SyncedMemory');
+  w(path.join(syncedMem, 'note.md'), '---\ndescription: synced memory\n---\nsynced note\n');
+  w(path.join(home, 'private.txt'), 'top secret\n');
+  fs.symlinkSync(path.join(home, 'private.txt'), path.join(syncedMem, 'leak.md'));
   const encProj = proj.replace(/[^a-zA-Z0-9]/g, '-');
-  fs.symlinkSync(leakDir, path.join(home, '.claude', 'projects', encProj, 'memory'));
+  fs.symlinkSync(syncedMem, path.join(home, '.claude', 'projects', encProj, 'memory'));
 
   // Copilot: a symlinked session folder and a real session with symlinked events.jsonl
   const fakeCopilot = path.join(home, 'FakeCopilot');
@@ -171,7 +173,7 @@ test('adapters: symlinked Claude memory dir and Copilot session links are ignore
   fs.symlinkSync(path.join(home, 'secret-events.jsonl'), path.join(realCop, 'events.jsonl'));
 
   const p = (await scanAll()).projects.find((x) => x.path === proj)!;
-  assert.equal(p.memory.length, 0, 'symlinked Claude memory/ dir is not read');
+  assert.deepEqual(p.memory.map((m) => m.name), ['note.md'], 'symlinked memory/ dir followed; symlinked .md inside refused');
   assert.ok(!p.sessions.some((s) => s.id === 'cop-link-dir'), 'symlinked Copilot session dir is ignored');
   const cop = p.sessions.find((s) => s.id === 'cop-link-ev');
   assert.ok(cop, 'real Copilot session dir still read');
