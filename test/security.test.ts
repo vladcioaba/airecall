@@ -147,6 +147,9 @@ test('HTTP: token, host, cross-site and bundle guards', async () => {
     const [origin, token] = url.split(' ');
     const get = (p: string, h: Record<string, string> = {}) => fetch(origin + p, { headers: h });
     assert.equal((await get('/api/projects')).status, 401, 'no token');
+    const guess = await fetch(origin + '/open/' + 'A'.repeat(32), { redirect: 'manual' });
+    assert.equal(guess.status, 410, 'a wrong launch link gets no key');
+    assert.equal(guess.headers.get('location'), null);
     assert.equal((await get('/api/projects', { 'x-airecall-token': 'nope'.padEnd(token.length, 'x') })).status, 401, 'bad token');
     assert.equal((await get('/api/projects', { 'x-airecall-token': token, 'sec-fetch-site': 'cross-site' })).status, 403, 'cross-site');
     const cfg = (await (await get('/api/config', { 'x-airecall-token': token })).json()) as any;

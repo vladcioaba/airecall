@@ -1,0 +1,195 @@
+// Recycle bin: an Antigravity CLI conversation is only hidden when deleted (agy keeps it in indexes only
+// it can edit); Restore lists it again; Delete for good runs `agy conversations clean --yes <id>`, and a
+// conversation agy keeps (open there) leaves the record in the bin. A fake agy stands in for the real one.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+
+const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'airecall-bin-')));
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+process.env.AIRECALL_DATA = path.join(home, '.airecall');
+const root = path.join(home, '.gemini', 'antigravity-cli');
+const app = path.join(home, 'Work', 'App');
+fs.mkdirSync(app, { recursive: true });
+for (const d of ['conversations', 'brain', 'annotations', 'presence', 'cache']) fs.mkdirSync(path.join(root, d), { recursive: true });
+
+const A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+const B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+const db = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
+db.exec('CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text, last_modified_time datetime, workspace_uris text, parent_conversation_id text DEFAULT "", nesting_depth integer DEFAULT 0, last_user_input_time datetime)');
+const old = '2026-11-01 10:00:00+00:00';
+for (const [id, title] of [[A, 'First chat'], [B, 'Open chat']]) {
+  db.prepare('INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, last_user_input_time) VALUES (?, ?, ?, ?, ?)').run(id, title, old, JSON.stringify([`file://${app}`]), old);
+  fs.writeFileSync(path.join(root, 'conversations', `${id}.db`), 'x');
+  fs.mkdirSync(path.join(root, 'brain', id));
+  fs.writeFileSync(path.join(root, 'annotations', `${id}.pbtxt`), `title:"${title}"`);
+  fs.utimesSync(path.join(root, 'conversations', `${id}.db`), new Date(old), new Date(old));
+}
+db.close();
+fs.writeFileSync(path.join(root, 'presence', `${B}.lock`), ''); // B is open in agy
+const history = [{ display: 'hello', timestamp: Date.parse(old), workspace: app, conversationId: A }, { display: 'elsewhere', timestamp: Date.parse(old), workspace: '/tmp/other' }];
+fs.writeFileSync(path.join(root, 'history.jsonl'), history.map((x) => JSON.stringify(x)).join('\n') + '\n');
+fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ trustedWorkspaces: [app, '/tmp/other'] }, null, 2) + '\n');
+fs.writeFileSync(path.join(root, 'cache', 'last_conversations.json'), JSON.stringify({ [app]: A }));
+
+// fake agy: deletes a conversation's files unless it is open (presence lock), like `agy conversations clean`
+const bin = path.join(home, 'bin');
+fs.mkdirSync(bin);
+// fake agy: deletes a conversation's files and row unless it is open (presence lock), like
+// `agy conversations clean`; logs how many ids each call got
+fs.writeFileSync(
+  path.join(bin, 'agy'),
+  `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const a = process.argv.slice(2);
+if (a.slice(0, 3).join(' ') !== 'conversations clean --yes') process.exit(2);
+const R = path.join(process.env.HOME, '.gemini', 'antigravity-cli');
+fs.appendFileSync(path.join(process.env.HOME, 'agy-calls.log'), (a.length - 3) + '\\n');
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(path.join(R, 'conversation_summaries.db'));
+for (const id of a.slice(3)) {
+  if (fs.existsSync(path.join(R, 'presence', id + '.lock'))) { console.log('Skipped 1 active conversation(s)'); continue; }
+  for (const f of ['conversations/' + id + '.db', 'brain/' + id, 'annotations/' + id + '.pbtxt']) fs.rmSync(path.join(R, f), { recursive: true, force: true });
+  db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(id);
+}
+`,
+  { mode: 0o755 },
+);
+process.env.PATH = `${bin}:/usr/bin:/bin`;
+
+const { scanAll } = await import('../src/scan.ts');
+const cl = await import('../src/clean.ts');
+const project = async () => (await scanAll()).projects.find((p) => p.path === app)!;
+const read = (f: string) => fs.readFileSync(path.join(root, f), 'utf8');
+
+test('agy: delete hides, Restore lists it again, nothing of agy touched until Delete for good', async () => {
+  let p = await project();
+  assert.deepEqual(p.sessions.map((s) => s.id).sort(), [A, B]);
+  const plan = cl.planClean([p], p);
+  const byKey = new Map(plan.items.map((x) => [x.key, x]));
+  assert.ok(byKey.get(`s:antigravity:${A}`)?.on);
+  assert.match(byKey.get(`s:antigravity:${B}`)?.blocked ?? '', /close it first/, 'open in agy');
+  assert.ok(byKey.has('h:agy-history') && byKey.has('h:agy-trust'));
+  assert.ok(!plan.notCleaned.some((x) => /own database/.test(x)), 'agy is no longer "delete it in the tool"');
+
+  const r = cl.runClean([p], p, [`s:antigravity:${A}`, 'h:agy-history', 'h:agy-trust']);
+  assert.equal(r.pending, 1);
+  assert.ok(fs.existsSync(path.join(root, 'conversations', `${A}.db`)), 'agy files untouched while in the bin');
+  assert.doesNotMatch(read('history.jsonl'), /hello/);
+  assert.match(read('history.jsonl'), /elsewhere/, 'other folders keep their prompts');
+  assert.deepEqual(JSON.parse(read('settings.json')).trustedWorkspaces, ['/tmp/other']);
+  assert.deepEqual(JSON.parse(read('cache/last_conversations.json')), {});
+
+  p = await project();
+  assert.deepEqual(p.sessions.map((s) => s.id), [B], 'hidden while in the bin');
+
+  cl.undoClean(r.id);
+  p = await project();
+  assert.deepEqual(p.sessions.map((s) => s.id).sort(), [A, B], 'restored');
+  assert.match(read('history.jsonl'), /hello/);
+  assert.deepEqual(JSON.parse(read('settings.json')).trustedWorkspaces.sort(), [app, '/tmp/other'].sort());
+  await cl.purgeClean(r.id); // a restored record: only its empty backup goes, agy is not called
+  assert.ok(fs.existsSync(path.join(root, 'conversations', `${A}.db`)));
+});
+
+test('agy: Delete for good runs agy; a conversation agy keeps leaves the record in the bin', async () => {
+  const p = await project();
+  const r = cl.runClean([p], p, [`s:antigravity:${A}`]);
+  fs.writeFileSync(path.join(root, 'presence', `${A}.lock`), ''); // opened in agy meanwhile
+  await assert.rejects(() => cl.purgeClean(r.id), /kept 1 conversation/);
+  assert.ok(cl.listCleans(50).some((c) => c.id === r.id && c.pending === 1), 'still in the bin');
+  fs.rmSync(path.join(root, 'presence', `${A}.lock`));
+  await cl.purgeClean(r.id);
+  for (const f of [`conversations/${A}.db`, `brain/${A}`, `annotations/${A}.pbtxt`]) assert.ok(!fs.existsSync(path.join(root, f)), `${f} deleted by agy`);
+  assert.ok(!cl.listCleans(50).some((c) => c.id === r.id), 'gone from the bin');
+  assert.ok(fs.existsSync(path.join(root, 'conversations', `${B}.db`)), 'the other conversation stays');
+});
+
+test('one writer at a time: a live lock refuses, a dead one is taken over, and a stale scan cannot bring a binned session back', async () => {
+  const { syncStore } = await import('../src/store.ts');
+  const lock = path.join(home, '.airecall', 'write.lock');
+  // A again (the previous test had agy delete it)
+  const d = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
+  d.prepare('INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, last_user_input_time) VALUES (?, ?, ?, ?, ?)').run(A, 'First chat', old, JSON.stringify([`file://${app}`]), old);
+  d.close();
+  fs.writeFileSync(path.join(root, 'conversations', `${A}.db`), 'x');
+  fs.utimesSync(path.join(root, 'conversations', `${A}.db`), new Date(old), new Date(old));
+  const p = await project();
+  // another AI Recall (a live process: our parent) is busy
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now(), what: 'moving ~/x' }));
+  assert.throws(() => cl.runClean([p], p, ['h:agy-trust']), /Another AI Recall \(process \d+\) is moving ~\/x right now/);
+  assert.deepEqual(JSON.parse(read('settings.json')).trustedWorkspaces.sort(), [app, '/tmp/other'].sort(), 'nothing changed');
+  // a crashed one: its pid is gone
+  fs.writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now(), what: 'cleaning up' }));
+  const r = cl.runClean([p], p, ['h:agy-trust']);
+  assert.ok(!fs.existsSync(lock), 'released after');
+  cl.undoClean(r.id);
+
+  // window A bins a session; window B's older scan still has it and writes the index afterwards
+  const r2 = cl.runClean([p], p, [`s:antigravity:${A}`]);
+  const stale = p.sessions.filter((s) => s.id === A).map((session) => ({ path: app, session }));
+  syncStore(stale, cl.binnedSessions);
+  assert.ok(!syncStore([], cl.binnedSessions).some((a) => a.session.id === A), 'not re-added as archived');
+  assert.throws(() => cl.runClean([p], p, [`s:antigravity:${A}`]), /already in the recycle bin/, "a stale page can't bin it twice");
+  cl.undoClean(r2.id);
+  assert.ok((await project()).sessions.some((s) => s.id === A), 'restored');
+});
+
+test('agy: a conversation known only by its row still goes to agy; many go in batches of 50', async () => {
+  const log = path.join(home, 'agy-calls.log');
+  const d = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
+  const ids = Array.from({ length: 60 }, (_, i) => `cccccccc-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  for (const id of ids)
+    d.prepare('INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, last_user_input_time) VALUES (?, ?, ?, ?, ?)').run(id, 'bulk', old, JSON.stringify([`file://${app}`]), old);
+  d.close();
+  fs.rmSync(log, { force: true });
+  const p = await project();
+  const r = cl.runClean([p], p, ids.map((id) => `s:antigravity:${id}`)); // no files at all: rows only
+  assert.equal(r.pending, 60);
+  await cl.purgeClean(r.id);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['50', '10'], 'two calls: 50 + 10 ids');
+  const left = new DatabaseSync(path.join(root, 'conversation_summaries.db'), { readOnly: true });
+  assert.equal((left.prepare("SELECT count(*) AS n FROM conversation_summaries WHERE title = 'bulk'").get() as { n: number }).n, 0, 'rows deleted by agy');
+  left.close();
+});
+
+test('write lock: a lock with our own pid that nobody here holds, or an empty one left by a crash, is taken over', async () => {
+  const { withWriteLock } = await import('../src/store.ts');
+  const lock = path.join(home, '.airecall', 'write.lock');
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: 1, what: 'x' }));
+  assert.equal(withWriteLock('t', () => 1), 1);
+  fs.writeFileSync(lock, '');
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, past, past);
+  assert.equal(withWriteLock('t', () => 2), 2);
+  assert.ok(!fs.existsSync(lock));
+  assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((f) => f.includes('.stale')), [], 'nothing left aside');
+});
+
+test('bin cache: a restore in the same millisecond as the delete is still seen', async () => {
+  const p = await project();
+  const r = cl.runClean([p], p, [`s:antigravity:${A}`]);
+  assert.ok(cl.binnedSessions().has(`antigravity:${A}`));
+  const file = path.join(home, '.airecall', 'cleaned', r.id, 'manifest.json');
+  const { mtime } = fs.statSync(file);
+  cl.undoClean(r.id);
+  fs.utimesSync(file, mtime, mtime); // same mtime as before: only the swapped-in file tells them apart
+  assert.ok(!cl.binnedSessions().has(`antigravity:${A}`), 'restored, not served from the cache');
+  await cl.purgeClean(r.id);
+});
+
+test('index: only known, checked fields are stored (a new field with prompt text is not)', async () => {
+  const { syncStore } = await import('../src/store.ts');
+  const id = 'dddddddd-3333-4333-8333-dddddddddddd';
+  syncStore([{ path: app, session: { tool: 'codex', id, file: '/x.jsonl', userMessages: 2, models: ['gpt-5', '__proto__'], tokens: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0 }, notes: 'my secret prompt', lastPrompt: 'also secret' } as any }]);
+  const raw = fs.readFileSync(path.join(home, '.airecall', 'sessions.json'), 'utf8');
+  const e = JSON.parse(raw).sessions[`codex:${id}`];
+  assert.equal(e.session.userMessages, 2);
+  assert.deepEqual(e.session.models, ['gpt-5']);
+  assert.equal(e.session.tokens.input, 5);
+  assert.ok(!raw.includes('secret'), 'unknown and prompt fields dropped');
+});

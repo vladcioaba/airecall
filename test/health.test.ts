@@ -157,6 +157,11 @@ test('timeline: requests, model and tool spans, failures, denials, cost', async 
   const p = project('shop', [{ ...s, start: at(27, 10), end: at(27, 11), toolStats: { Bash: { calls: 2, errors: 1, denied: 1, ms: 0, timed: 0 } } }]);
   const lines: string[] = [];
   for await (const l of exportEvals([p])) lines.push(l);
+  const bare = JSON.parse(lines[0]!);
+  assert.equal(bare.input, undefined, 'no prompt or reply text by default');
+  assert.equal(bare.output, undefined);
+  lines.length = 0;
+  for await (const l of exportEvals([p], undefined, true)) lines.push(l);
   const ev = JSON.parse(lines[0]!);
   assert.equal(ev.input, 'add rate limiting');
   assert.match(ev.output, /Done, tests pass/);

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Contribution, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, dict, eachJsonl, join, str, text } from '../util.ts';
+import { HOME, dict, eachJsonl, join, oneLine, str, text } from '../util.ts';
 
 const ROOT = () => join(HOME, '.gemini', 'antigravity-cli');
 
@@ -14,7 +15,9 @@ const ROOT = () => join(HOME, '.gemini', 'antigravity-cli');
  *     parent_conversation_id / nesting_depth (subagents), killed
  *   ~/.gemini/antigravity-cli/history.jsonl               { display, timestamp, workspace, conversationId? }
  *   ~/.gemini/antigravity-cli/conversations/<id>.db       the conversation itself (protobuf steps: not read)
- * Opened read-only with query_only; columns are checked before use. Resume: `agy --conversation <id>`.
+ *   ~/.gemini/antigravity-cli/presence/<id>.lock          there while the conversation is open in agy
+ * Opened read-only with query_only; the table and its columns are checked before use; links are not
+ * followed. Resume: `agy --conversation <id>`.
  * The Antigravity app (~/.gemini/antigravity) keeps its own conversations; those aren't read yet.
  */
 export async function scanAntigravity(): Promise<Contribution[]> {
@@ -25,11 +28,13 @@ export async function scanAntigravity(): Promise<Contribution[]> {
   // prompts you typed, per folder (and per conversation when the line says)
   const prompts = new Map<string, Prompt[]>();
   const seen = new Set<string>();
-  await eachJsonl(join(root, 'history.jsonl'), (h) => {
-    const ws = str(h.workspace);
+  const hist = join(root, 'history.jsonl');
+  if (fs.lstatSync(hist, { throwIfNoEntry: false })?.isFile()) await eachJsonl(hist, (h) => {
+    const ws = folder(str(h.workspace));
     const display = text(h.display);
-    const ts = typeof h.timestamp === 'number' ? h.timestamp : 0;
-    if (!ws || !display || !ws.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(ws)) return;
+    // epoch ms; anything else (missing, seconds, garbage) is kept as "no time" rather than 1970
+    const ts = typeof h.timestamp === 'number' && Number.isFinite(h.timestamp) && h.timestamp > 1e12 ? h.timestamp : 0;
+    if (!ws || !display) return;
     const sid = validSessionId(h.conversationId) ? h.conversationId : undefined;
     const key = `${ws}\0${ts}\0${display}`;
     if (seen.has(key)) {
@@ -59,12 +64,21 @@ export async function scanAntigravity(): Promise<Contribution[]> {
       const mine = list.filter((x) => x.sid === s.id);
       if (!mine.length) continue;
       s.userMessages = mine.length;
-      s.lastPrompt = mine[0]!.text;
-      s.firstPrompt = mine[mine.length - 1]!.text;
-      s.start = Math.min(s.start ?? Infinity, mine[mine.length - 1]!.ts);
+      s.lastPrompt = oneLine(mine[0]!.text, 300);
+      s.firstPrompt = oneLine(mine[mine.length - 1]!.text, 200);
+      const first = mine.findLast((x) => x.ts > 0)?.ts;
+      if (first) s.start = Math.min(s.start ?? Infinity, first);
     }
   }
   return [...byPath.values()];
+}
+
+/** An absolute folder path without a trailing separator (a root stays a root), or undefined. */
+function folder(p: string | undefined): string | undefined {
+  if (!p || !(p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p))) return undefined;
+  const root = path.parse(p).root;
+  const t = p.replace(/[\\/]+$/, '');
+  return t.length < root.length ? root : t; // a root written with extra slashes is still the root
 }
 
 /** '2026-12-09 13:42:57.662137+00:00' → epoch ms */
@@ -79,10 +93,13 @@ async function readSummaries(file: string, root: string): Promise<{ path: string
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('PRAGMA query_only = ON');
+    // a table, not a view (a view could make this read anything, slowly)
+    if (!(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'").get() as { n: number }).n) return [];
     const cols = new Set((db.prepare('PRAGMA table_info(conversation_summaries)').all() as { name: string }[]).map((r) => r.name));
     if (!cols.has('conversation_id') || !cols.has('workspace_uris')) return [];
     const pick = ['conversation_id', 'title', 'last_modified_time', 'last_user_input_time', 'workspace_uris', 'parent_conversation_id', 'nesting_depth'].filter((c) => cols.has(c));
-    const rows = db.prepare(`SELECT ${pick.join(', ')} FROM conversation_summaries LIMIT 5000`).all() as any[];
+    const order = cols.has('last_modified_time') ? ' ORDER BY last_modified_time DESC' : cols.has('last_user_input_time') ? ' ORDER BY last_user_input_time DESC' : '';
+    const rows = db.prepare(`SELECT ${pick.join(', ')} FROM conversation_summaries${order} LIMIT 5000`).all() as any[]; // newest 5000
     const out: { path: string; session: Session }[] = [];
     for (const r of rows) {
       if (!validSessionId(r.conversation_id) || r.parent_conversation_id || Number(r.nesting_depth) > 0) continue; // subagents
@@ -94,15 +111,18 @@ async function readSummaries(file: string, root: string): Promise<{ path: string
       }
       const first = Array.isArray(uris) ? uris.find((u) => typeof u === 'string' && u.startsWith('file://')) : undefined;
       if (!first) continue;
-      let dir: string;
+      let dir: string | undefined;
       try {
-        dir = fileURLToPath(first).replace(/[\\/]+$/, '');
+        dir = folder(fileURLToPath(first));
       } catch {
         continue;
       }
+      if (!dir) continue;
       const conv = join(root, 'conversations', `${r.conversation_id}.db`);
       const s: Session = { tool: 'antigravity', id: r.conversation_id, userMessages: 0, toolCalls: 0, topTools: dict() };
       if (fs.lstatSync(conv, { throwIfNoEntry: false })?.isFile()) s.file = conv;
+      // agy holds presence/<id>.lock while the conversation is open (and refuses to delete it then)
+      if (fs.lstatSync(join(root, 'presence', `${r.conversation_id}.lock`), { throwIfNoEntry: false })?.isFile()) s.running = true;
       s.title = text(r.title);
       s.end = when(r.last_modified_time) ?? when(r.last_user_input_time);
       s.start = when(r.last_user_input_time) ?? s.end;

@@ -35,6 +35,8 @@ async function readDb(): Promise<Contribution[]> {
   const db = new DatabaseSync(DB, { readOnly: true });
   try {
     db.exec('PRAGMA query_only = ON');
+    // a real table only: a view (say, a recursive one in a crafted file) could hang the scan
+    if (!(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get() as { n: number }).n) return [];
     const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]).map((r) => r.name));
     if (!cols.has('id') || !cols.has('working_dir')) return [];
     const want = ['id', 'name', 'description', 'session_type', 'working_dir', 'created_at', 'updated_at', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'accumulated_input_tokens', 'accumulated_output_tokens', 'accumulated_cache_read_tokens', 'accumulated_cache_write_tokens', 'accumulated_cost'].filter((c) => cols.has(c));

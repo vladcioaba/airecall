@@ -437,3 +437,18 @@ table.skills td:first-child { min-width: 240px; }
 .menu-list.right { left: auto; right: 0; }
 .menu-item { all: unset; box-sizing: border-box; cursor: pointer; padding: 7px 10px; border-radius: 6px; font-size: 13px; display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--sel); }
+.menu-note { padding: 6px 10px 4px; white-space: nowrap; }
+.menu-row { display: flex; gap: 2px; }
+.menu-row > .menu-item:first-child { flex: 1; }
+.mi-here { flex: none; color: var(--muted); }
+.mi-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.mi-title { overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+
+.cl-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 2px; }
+.cl-tools .btn[aria-pressed="true"] { border-color: var(--accent, currentColor); background: var(--sel); }
+#cl-tool-note:empty { display: none; }
+.bin-row { align-items: flex-start; justify-content: space-between; gap: 12px; }
+.bin-btns { display: flex; gap: 6px; flex: none; }
+.del-btn:not(:disabled):hover { color: var(--bad, #c0392b); border-color: currentColor; }
+.toolbar .bin-btn { flex: none; width: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.toolbar .bin-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }

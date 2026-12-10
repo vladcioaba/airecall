@@ -14,6 +14,7 @@ import { scanCline } from './adapters/cline.ts';
 import { scanVscode } from './adapters/vscode.ts';
 import { buildDocs, type Doc } from './search.ts';
 import { bestCost, sessionCost } from './stats.ts';
+import { binnedSessions } from './clean.ts';
 import { loadAliases, syncStore } from './store.ts';
 import type { Contribution, GitInfo, InstructionFile, Project, Prompt, Tool } from './types.ts';
 import { validPath } from './resume.ts';
@@ -45,6 +46,7 @@ export async function scanAll(): Promise<ScanResult> {
   const t0 = Date.now();
   const errors: string[] = [];
   aliases = loadAliases();
+  realCache.clear();
   const adapters: [string, () => Promise<Contribution[]>][] = [
     ['claude', scanClaude],
     ['copilot-cli', scanCopilotCli],
@@ -71,8 +73,11 @@ export async function scanAll(): Promise<ScanResult> {
 
   const byPath = new Map<string, Project>();
   let dropped = 0;
+  // conversations in the recycle bin that their tool deletes itself (on Delete for good): not listed meanwhile
+  const binned = binnedSessions();
   for (const list of results)
     for (const c of list) {
+      if (binned.size && c.sessions) c.sessions = c.sessions.filter((x) => !binned.has(`${x.tool}:${x.id}`));
       try {
         merge(byPath, c);
       } catch {
@@ -84,7 +89,7 @@ export async function scanAll(): Promise<ScanResult> {
   // airecall's own index: remember sessions, re-add ones whose transcripts were deleted
   try {
     const live = [...byPath.values()].flatMap((p) => p.sessions.map((session) => ({ path: p.path, session })));
-    for (const a of syncStore(live)) {
+    for (const a of syncStore(live, binnedSessions)) {
       try {
         merge(byPath, { path: a.path, tools: [a.session.tool], sessions: [a.session] });
       } catch {
@@ -112,6 +117,7 @@ export async function scanAll(): Promise<ScanResult> {
   return { projects, scannedAt: Date.now(), durationMs: Date.now() - t0, errors, corpus, history };
 }
 
+/** realpath per scan: cleared by scanAll, so a folder moved or created since is seen as it is now */
 const realCache = new Map<string, string>();
 
 /** Canonical absolute path, or throws for values we refuse to treat as project paths. */
@@ -345,9 +351,9 @@ const SENSITIVE_KEY = /key|token|secret|pass|auth|cred|cookie|session/i;
 function maskJson(v: unknown, parentKey = '', underEnv = false): unknown {
   if (Array.isArray(v)) return v.map((x) => maskJson(x, parentKey, underEnv));
   if (v && typeof v === 'object') {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null); // a "__proto__" key stays a key
     for (const [k, x] of Object.entries(v)) {
-      const env = underEnv || k === 'env' || k === 'headers';
+      const env = underEnv || /^(env|headers)$/i.test(k);
       out[k] = maskJson(x, k, env);
     }
     return out;

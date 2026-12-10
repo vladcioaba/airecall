@@ -163,10 +163,10 @@ test('clean up some, then everything; undo puts it all back; purge deletes the b
   // purge
   const list = cl.listCleans();
   assert.equal(list.length, 2);
-  cl.purgeClean(r1.id);
+  await cl.purgeClean(r1.id);
   assert.ok(!has(`.airecall/cleaned/${r1.id}`));
   assert.throws(() => cl.undoClean(r1.id), /unknown clean up/);
-  assert.throws(() => cl.purgeClean('../../etc'), /unknown clean up/);
+  await assert.rejects(() => cl.purgeClean('../../etc'), /unknown clean up/);
 });
 
 test('a running session is refused, and so is its folder', async () => {

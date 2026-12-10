@@ -9,7 +9,7 @@ import { resumeArgv, resumeCommand, validPath, validSessionId } from './resume.t
 import { buildHandoff, writeHandoff } from './handoff.ts';
 import { HANDOFF_PROMPT, TOOLS, isTool, onPath, startArgv } from './tools.ts';
 import { ASK_PROMPT, buildHistory, corpusInRange, historyMarkdown, makeRange, questionFile, summaryPrompt } from './history.ts';
-import { loadSettings, saveSettings, summariesDir } from './store.ts';
+import { BusyError, loadSettings, saveSettings, summariesDir } from './store.ts';
 import { openTerminal, pickTerminal, terminalApps } from './terminal.ts';
 import { computeHealth, parseBudgets } from './health.ts';
 import { buildTrace, canTrace } from './trace.ts';
@@ -18,7 +18,7 @@ import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { listMoves, planMove, resolveTarget, runMove, suggestNewHome, undoMove } from './move.ts';
-import { listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
+import { cleanableTools, listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
 import { pluginCommand, removeSkill, setSkillMode, skillInventory, skillPath, type SkillMode } from './skills.ts';
 import { bestCost, computeStats, sessionCost } from './stats.ts';
 import type { Project, Tool } from './types.ts';
@@ -29,6 +29,8 @@ const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui
 // Bind AND advertise the IPv4 literal: opening "localhost" lets another user squat on [::1]:PORT.
 const HOST = '127.0.0.1';
 const MAX_BODY = 16 * 1024;
+/** POST /api/clean lists up to 20 000 item keys */
+const CLEAN_BODY = 1024 * 1024;
 
 let cache: ScanResult | undefined;
 let scanning: Promise<ScanResult> | undefined;
@@ -119,11 +121,14 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
   // Per-run secret. Host/Origin checks only stop browsers; the token also stops other local
   // processes, other users on the machine and port-forwarders from reading or driving the API.
   const token = crypto.randomBytes(32).toString('base64url');
+  const tokenBytes = Buffer.from(token);
   let origin = ''; // exact allowed origin, set once the port is known
   let resolveChoice: (c: Choice | undefined) => void = () => {};
   const chosen = new Promise<Choice | undefined>((r) => (resolveChoice = r));
   let lastPing = 0;
   let done = false;
+  // one-time launch link (see openWith): what the browser is started with instead of the key
+  const launch = { nonce: Buffer.from(crypto.randomBytes(24).toString('base64url')), used: false, until: Date.now() + 120_000 };
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -131,13 +136,30 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       if (req.headers.host !== origin.slice('http://'.length)) throw new HttpError(403, 'forbidden host');
       const url = new URL(req.url ?? '/', origin);
 
+      if (url.pathname.startsWith('/open/')) {
+        // the one-time launch link: forwards once to the page with the key, then is worthless.
+        // Opened by the system (no Sec-Fetch-Site, or 'none'); a web page can't even probe it.
+        const site = req.headers['sec-fetch-site'];
+        if (site && site !== 'none' && site !== 'same-origin') throw new HttpError(403, 'cross-site');
+        const given = Buffer.from(url.pathname.slice('/open/'.length));
+        const ok = req.method === 'GET' && given.length === launch.nonce.length && crypto.timingSafeEqual(given, launch.nonce);
+        if (ok && !launch.used && Date.now() < launch.until) {
+          launch.used = true;
+          res.writeHead(302, { location: `/#k=${token}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+          return void res.end();
+        }
+        if (ok && launch.used)
+          process.stderr.write('   the launch link was used a second time. If the page did not open for you, someone else on this computer may have it: stop airecall (Ctrl+C) and start it again\n');
+        throw new HttpError(410, 'This link works once and only for 2 minutes. Open the link airecall printed in your terminal.');
+      }
+
       if (url.pathname.startsWith('/api/')) {
         // cross-site/no-cors requests (img tags, form posts) never reach handlers
         const site = req.headers['sec-fetch-site'];
         if (site && site !== 'same-origin') throw new HttpError(403, 'cross-site');
-        const given = String(req.headers['x-airecall-token'] ?? '');
-        if (given.length !== token.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(token)))
-          throw new HttpError(401, 'missing or bad token');
+        // compare bytes, not UTF-16 units: a non-ASCII header of the same length would make timingSafeEqual throw
+        const given = Buffer.from(String(req.headers['x-airecall-token'] ?? ''));
+        if (given.length !== tokenBytes.length || !crypto.timingSafeEqual(given, tokenBytes)) throw new HttpError(401, 'missing or bad token');
         if (req.method === 'POST') {
           if (req.headers.origin !== origin) throw new HttpError(403, 'bad origin');
           if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'json only');
@@ -163,7 +185,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
     const route = `${req.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/config':
-        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null });
+        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null, cleanable: cleanableTools() });
       case 'POST /api/settings': {
         const body = await readJsonBody(req);
         if (body.terminal !== undefined && body.terminal !== null && !terminalApps().some((t) => t.id === body.terminal && t.installed)) throw new HttpError(400, 'unknown terminal');
@@ -184,6 +206,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           if (!s || s.archived || !validSessionId(s.id)) throw new HttpError(400, 'bad session');
         }
         if (!resumeCommand(p.path, s?.tool, s?.id)) throw new HttpError(400, 'unsafe path');
+        if (done) throw new HttpError(409, 'already chosen'); // a second click while the scan ran
         done = true;
         json(res, { ok: true });
         resolveChoice({ path: p.path, project: p, kind: 'resume', sessionId: s?.id, tool: s?.tool });
@@ -253,6 +276,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           const opened = openTerminal(dir, argv, loadSettings().terminal);
           return json(res, { ok: true, prompted, prompt, ...opened });
         }
+        if (done) throw new HttpError(409, 'already chosen');
         done = true;
         json(res, { ok: true, prompted, prompt });
         resolveChoice({ path: dir, project, kind: 'start', tool: body.tool, handoff });
@@ -335,7 +359,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         try {
           r = runMove(scan.projects, p, to, { sessions, memory, folder: body.folder });
         } catch (e) {
-          throw new HttpError(400, (e as Error).message);
+          throw refused(e);
         }
         const after = await getScan(true);
         return json(res, { ...r, projectId: after.projects.find((x) => x.path === to)?.id });
@@ -347,7 +371,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         try {
           r = undoMove(body.id);
         } catch (e) {
-          throw new HttpError(400, (e as Error).message);
+          throw refused(e);
         }
         const after = await getScan(true);
         return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.record.from)?.id });
@@ -361,7 +385,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         return json(res, { plan: planClean(scan.projects, p), recent: listCleans(10).filter((c) => c.path === p.path).slice(0, 3) });
       }
       case 'POST /api/clean': {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, CLEAN_BODY); // one key per session: big projects need room
         const items = Array.isArray(body.items) && body.items.length <= 20_000 && body.items.every((x: unknown) => typeof x === 'string') ? (body.items as string[]) : undefined;
         if (!items) throw new HttpError(400, 'bad request');
         const scan = await getScan(true);
@@ -371,7 +395,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         try {
           r = runClean(scan.projects, p, items);
         } catch (e) {
-          throw new HttpError(400, (e as Error).message);
+          throw refused(e);
         }
         const after = await getScan(true);
         return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.path)?.id });
@@ -383,19 +407,27 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         try {
           r = undoClean(body.id);
         } catch (e) {
-          throw new HttpError(400, (e as Error).message);
+          throw refused(e);
         }
         const after = await getScan(true);
         return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.record.path)?.id });
       }
+      case 'GET /api/bin': {
+        // the recycle bin: every clean up still backed up, newest first (restored ones only leave an empty backup)
+        const all = listCleans(5000);
+        return json(res, { items: all.filter((c) => !c.undone), restored: all.filter((c) => c.undone).map((c) => c.id) });
+      }
       case 'POST /api/clean/purge': {
         const body = await readJsonBody(req);
         if (typeof body.id !== 'string') throw new HttpError(400, 'bad request');
+        let r;
         try {
-          return json(res, purgeClean(body.id));
+          r = await purgeClean(body.id);
         } catch (e) {
-          throw new HttpError(400, (e as Error).message);
+          throw refused(e);
         }
+        await getScan(true); // what was in the bin may be gone from the tools now
+        return json(res, r);
       }
       case 'POST /api/open': {
         const body = await readJsonBody(req);
@@ -442,7 +474,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
     if (pid && !project) throw new HttpError(404, 'unknown project');
     const inv = skillInventory(scan.projects, project);
     const names = new Map(scan.projects.map((p) => [p.path, p.name]));
-    const fail = (e: unknown) => new HttpError(400, (e as Error).message);
+    const fail = refused;
     switch (route) {
       case 'GET /api/skills':
         return json(res, {
@@ -477,6 +509,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       case 'POST /api/skills/reveal': {
         const p = typeof body.id === 'string' ? skillPath(inv, body.id) : undefined;
         if (!p || !fs.existsSync(p)) throw new HttpError(404, 'no folder for this skill');
+        if (isBundle(p)) throw new HttpError(400, 'refusing to open an application bundle');
         openWith('folder', p);
         return json(res, { ok: true });
       }
@@ -507,7 +540,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       : `airecall ui → ${url}\n   local only · this link contains a one-time key · Ctrl+C to stop\n`,
   );
   void getScan().catch(() => {}); // warm cache; errors surface on first request
-  if (opts.open) openWith('browser', url);
+  if (opts.open) openWith('browser', `${origin}/open/${launch.nonce.toString()}`);
   if (!opts.pick) return new Promise(() => {}); // run until killed
 
   // Pick mode: wait for a choice, an explicit Close, or the tab going away.
@@ -528,6 +561,13 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
   return choice;
 }
 
+/**
+ * The browser is never started with the key: other users on the machine can read a process's arguments
+ * (ps), and a browser keeps its start URL there for its whole life. It gets a one-time link
+ * (/open/<random>) that forwards once to the page with the key and expires after 2 minutes, so what
+ * stays on the command line is worthless. A second use is reported in the terminal. Opened with the
+ * http handler (the default browser), not a file association.
+ */
 const BUNDLE_EXT = new Set(['.app', '.prefpane', '.saver', '.workflow', '.bundle', '.pkg', '.mpkg', '.xpc', '.appex', '.kext', '.plugin', '.action', '.qlgenerator', '.mdimporter']);
 
 /** macOS opens bundle directories by LAUNCHING them; refuse anything that looks like one. */
@@ -584,8 +624,9 @@ function openWith(app: string, target: string): void {
   const quiet = () => {};
   switch (app) {
     case 'browser':
+      // target is the one-time launch link (see above): http://127.0.0.1:<port>/open/<random>
+      if (!/^http:\/\/127\.0\.0\.1:\d+\/open\/[A-Za-z0-9_-]+$/.test(target)) return;
       if (mac) execFile('open', [target], quiet);
-      // verified on Windows: opens the default browser and keeps the #k= fragment
       else if (win) spawn('rundll32', ['url.dll,FileProtocolHandler', target], { detached: true, stdio: 'ignore' }).on('error', quiet).unref();
       else execFile('xdg-open', [target], quiet);
       return;
@@ -604,23 +645,35 @@ function openWith(app: string, target: string): void {
         if (!validPath(t, 'win32') || t.includes('"')) return;
         spawn('explorer', [`/select,"${t}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', quiet).unref();
       }
-      else execFile('xdg-open', [target], quiet);
+      else {
+        // xdg-open has no "reveal": give it the folder, never a file (it would open the file)
+        const dir = fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ? target : path.dirname(target);
+        execFile('xdg-open', [dir], quiet);
+      }
       return;
   }
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<any> {
+/** A change that didn't happen: 409 when another AI Recall holds the write lock (try again), else 400. */
+function refused(e: unknown): HttpError {
+  return new HttpError(e instanceof BusyError ? 409 : 400, (e as Error).message);
+}
+
+async function readJsonBody(req: http.IncomingMessage, max = MAX_BODY): Promise<any> {
+  const tooLarge = () => {
+    // answer first, then drop the connection: destroying the socket now would lose the 413
+    req.removeAllListeners('data');
+    req.resume(); // discard the rest; send() closes the connection after a 413
+    return new HttpError(413, 'too large');
+  };
   const len = Number(req.headers['content-length'] ?? 0);
-  if (len > MAX_BODY) throw new HttpError(413, 'too large');
+  if (len > max) throw tooLarge();
   const raw = await new Promise<string>((resolve, reject) => {
     let data = '';
     req.setEncoding('utf8');
     req.on('data', (c: string) => {
       data += c;
-      if (data.length > MAX_BODY) {
-        reject(new HttpError(413, 'too large'));
-        req.destroy();
-      }
+      if (data.length > max) reject(tooLarge());
     });
     req.on('end', () => resolve(data));
     req.on('error', reject);
@@ -641,6 +694,7 @@ function json(res: http.ServerResponse, body: unknown): void {
 function send(res: http.ServerResponse, status: number, body: string | Buffer, type = 'text/plain; charset=utf-8'): void {
   if (res.headersSent) return;
   res.writeHead(status, {
+    ...(status === 413 ? { connection: 'close' } : {}),
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',

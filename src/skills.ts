@@ -11,11 +11,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listedSkillDescriptions } from './adapters/claude.ts';
-import { shq } from './resume.ts';
-import { summariesDir } from './store.ts';
+import { psq, shq, validPath } from './resume.ts';
+import { summariesDir, withWriteLock, withWriteLockAsync } from './store.ts';
 import { TOOLS, onPath, windowsLine, type SkillSpec } from './tools.ts';
 import type { Project, Tool } from './types.ts';
-import { HOME, clean, oneLine, parseFrontmatter, readJson, readText, readdir, redact, skillName } from './util.ts';
+import { HOME, clean, oneLine, parseFrontmatter, readJson, readText, readdir, redact, replaceFile, skillName, staysIn, tomlTopLevel } from './util.ts';
 
 export type SkillMode = 'on' | 'name-only' | 'user-invocable-only' | 'off';
 const MODES: SkillMode[] = ['on', 'name-only', 'user-invocable-only', 'off'];
@@ -129,7 +129,8 @@ function readMeta(file: string): { name?: string; description?: string; deprecat
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const shortSha = (s: string) => s.slice(0, 7);
-const quoteArg = (p: string) => (process.platform === 'win32' ? `"${p}"` : shq(p));
+/** a path for a copyable command: PowerShell single-quoted literal on Windows (no $(), `, % expansion), sh elsewhere */
+const quoteArg = (p: string) => (process.platform === 'win32' ? psq(p) : shq(p));
 
 // ---------- updates and deprecation: local catalogs only ----------
 
@@ -317,18 +318,11 @@ function editJson(file: string, change: (obj: any) => void): void {
   writeText(file, JSON.stringify(obj, null, 2) + '\n');
 }
 
+/** Replace a settings file in one swap; a link (dotfile managers) is kept and its target replaced. */
 function writeText(file: string, body: string): void {
-  const lst = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (lst?.isSymbolicLink()) return fs.writeFileSync(file, body); // keep the link (dotfile managers)
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  fs.writeFileSync(tmp, body, { mode: lst ? lst.mode & 0o777 : 0o644, flag: 'wx' });
-  try {
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    fs.rmSync(tmp, { force: true });
-    throw e;
-  }
+  const exists = !!fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!exists) fs.mkdirSync(path.dirname(file), { recursive: true });
+  replaceFile(file, body, exists ? undefined : 0o644);
 }
 
 /** set obj[a][b]… creating objects on the way; refuses to overwrite a non-object */
@@ -368,17 +362,18 @@ function tomlString(v: string): string | undefined {
 
 export function codexEntries(text: string): CodexEntry[] {
   const lines = text.split('\n');
+  const top = tomlTopLevel(lines); // a '[' inside a multi-line string or array is not a table edge
   const out: CodexEntry[] = [];
   let pos = 0;
   let cur: CodexEntry | undefined;
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const len = line.length + 1;
-    if (/^\s*\[/.test(line)) {
+    if (top[i] && /^\s*\[/.test(line)) {
       if (cur) out.push(cur);
       cur = /^\s*\[\[\s*skills\.config\s*\]\]\s*(#.*)?$/.test(line) ? { start: pos, end: pos + len, enabled: true } : undefined;
     } else if (cur) {
       cur.end = pos + len;
-      const kv = /^\s*(path|name|enabled)\s*=\s*(.*)$/.exec(line);
+      const kv = top[i] ? /^\s*(path|name|enabled)\s*=\s*(.*)$/.exec(line) : null;
       if (kv?.[1] === 'enabled') cur.enabled = !/^false\b/.test(kv[2]!.trim());
       else if (kv) cur[kv[1] as 'path' | 'name'] = tomlString(kv[2]!);
     }
@@ -431,7 +426,8 @@ function roots(projects: Project[]): Root[] {
       for (const r of sp.commands?.project ?? []) add(expand(r, p.path), tool, 'project', p.path, true);
     }
   }
-  return [...byDir.values()].filter((r) => isDir(r.dir));
+  // a project's skills folder may be a link (from a cloned repo): only one that stays inside the project
+  return [...byDir.values()].filter((r) => isDir(r.dir) && (r.scope === 'user' || staysIn(r.projectPath!, r.dir)));
 }
 
 /** tools worth showing: installed, or seen in your sessions */
@@ -467,8 +463,10 @@ export function settingsCommands(settings: any): { kind: string; cmd: string; vi
 function scriptsIn(cmd: string): string[] {
   const found = new Set<string>();
   for (const m of cmd.matchAll(/"([^"]+)"|'([^']+)'|([^\s"';|&<>()`]+)/g)) {
-    const p = m[1] ?? m[2] ?? m[3] ?? '';
-    if (!path.isAbsolute(p) || !p.startsWith(HOME + path.sep)) continue;
+    const raw = m[1] ?? m[2] ?? m[3] ?? '';
+    if (!path.isAbsolute(raw)) continue;
+    const p = path.resolve(raw); // no ~/../../etc
+    if (!p.startsWith(HOME + path.sep)) continue;
     const st = fs.lstatSync(p, { throwIfNoEntry: false });
     if (st?.isFile() && st.size <= 256 * 1024 && /(\.(sh|bash|zsh|py|js|mjs|cjs|ts)|[\\/][^.\\/]+)$/.test(p)) found.add(p);
     if (found.size >= 5) break;
@@ -519,6 +517,8 @@ export function skillInventory(all: Project[], project?: Project): SkillInventor
         kind = 'skill';
         name = skillName(entry);
       }
+      // a project's skill or command linked out of the project is not read, listed or removable
+      if (r.scope === 'project' && !staysIn(r.projectPath!, file)) continue;
       const meta = readMeta(file);
       name = meta.name && kind === 'skill' ? meta.name : name;
       if (!name) continue;
@@ -733,7 +733,7 @@ export function skillInventory(all: Project[], project?: Project): SkillInventor
       const c = gitCheckout(r.path, checkouts);
       if (c) {
         r.source = `git ${tidy(c.repo)}`;
-        if (c.behind)
+        if (c.behind && validPath(c.repo))
           r.flags.push({ kind: 'update', text: `${c.behind} new commit${c.behind === 1 ? '' : 's'} upstream${c.fetched ? ` (as of the last fetch, ${day(c.fetched)})` : ''}`, cmd: `git -C ${quoteArg(c.repo)} pull --ff-only` });
       }
     }
@@ -794,10 +794,12 @@ function settingsFiles(tool: Tool, project?: Project): { scope: 'user' | 'projec
 function toolState(tool: Tool, r: SkillRow, project?: Project): Omit<ToolSkillState, 'tool'> {
   const off = TOOLS[tool]?.skills?.off;
   if (!off || r.origin === 'missing') return { mode: 'on' };
-  const files = settingsFiles(tool, project ?? (r.projectPath ? ({ path: r.projectPath } as Project) : undefined));
+  const proj = project ?? (r.projectPath ? ({ path: r.projectPath } as Project) : undefined);
+  const files = settingsFiles(tool, proj);
   const skillFile = r.kind === 'skill' && r.path && r.origin !== 'plugin' ? path.join(r.path, 'SKILL.md') : undefined;
   if (off.type === 'codex' && !skillFile) return { mode: 'on' };
-  for (const f of files) {
+  // a project settings file that is a link out of the project is not read (setSkillMode refuses to write it)
+  for (const f of files.filter((x) => x.scope !== 'project' || (proj && staysIn(proj.path, x.file)))) {
     const v = offValue(off, f.file, r.name, skillFile);
     if (v !== undefined) return { mode: v, from: f.scope, writes: files[0]!.scope };
   }
@@ -811,8 +813,12 @@ export interface ChangeResult {
   files: string[];
 }
 
-/** Turn a skill on/off (Claude Code: any of its four modes) for one tool. */
 export function setSkillMode(inv: SkillInventory, id: string, tool: Tool, mode: SkillMode, project?: Project): ChangeResult {
+  return withWriteLock('changing a skill setting', () => setSkillModeUnlocked(inv, id, tool, mode, project));
+}
+
+/** Turn a skill on/off (Claude Code: any of its four modes) for one tool. */
+function setSkillModeUnlocked(inv: SkillInventory, id: string, tool: Tool, mode: SkillMode, project?: Project): ChangeResult {
   const r = inv.skills.find((x) => x.id === id);
   if (!r) throw new Error('unknown skill');
   const t = r.tools.find((x) => x.tool === tool);
@@ -823,6 +829,12 @@ export function setSkillMode(inv: SkillInventory, id: string, tool: Tool, mode: 
   if (!files.length) throw new Error('no settings file for this skill');
   const skillFile = r.path ? path.join(r.path, 'SKILL.md') : '';
   const changed: string[] = [];
+  // a project file that is a link out of the project is neither read nor written
+  const root = project?.path ?? r.projectPath;
+  const escapes = (f: { scope: string; file: string }) => f.scope === 'project' && (!root || !staysIn(root, f.file));
+  const refuse = (f: { file: string }) => new Error(`${tidy(f.file)} leads out of the project folder (a link), so AI Recall won't write it. Change the setting in the tool instead.`);
+  if (mode !== 'on' && escapes(files[0]!)) throw refuse(files[0]!);
+  if (mode === 'on') for (const f of files) if (escapes(f)) throw refuse(f);
   // on = remove every override that hides it; anything else is written to the nearest file
   const targets = mode === 'on' ? files.filter((f) => offValue(off, f.file, r.name, skillFile || undefined) !== undefined) : [files[0]!];
   for (const f of targets) {
@@ -858,6 +870,10 @@ const tidy = (p: string) => (p.startsWith(HOME + path.sep) ? '~' + p.slice(HOME.
 
 /** Run `claude plugin …` (enable/disable/uninstall) for a plugin in the inventory. */
 export function pluginCommand(inv: SkillInventory, pluginId: string, action: 'enable' | 'disable' | 'uninstall'): Promise<ChangeResult> {
+  return withWriteLockAsync(`running claude plugin ${action}`, () => pluginCommandUnlocked(inv, pluginId, action));
+}
+
+function pluginCommandUnlocked(inv: SkillInventory, pluginId: string, action: 'enable' | 'disable' | 'uninstall'): Promise<ChangeResult> {
   const r = inv.skills.find((x) => x.plugin?.id === pluginId);
   if (!r?.plugin) return Promise.reject(new Error('unknown plugin'));
   if (!inv.claudeOnPath) return Promise.reject(new Error('claude is not on PATH'));
@@ -878,11 +894,15 @@ export function pluginCommand(inv: SkillInventory, pluginId: string, action: 'en
   });
 }
 
+export function removeSkill(inv: SkillInventory, id: string): ChangeResult {
+  return withWriteLock('removing a skill', () => removeSkillUnlocked(inv, id));
+}
+
 /**
  * Remove a skill folder (or command file) you or a project added: it is moved to
  * ~/.airecall/removed-skills/<time>-<name>/, with a note of where it came from, so it can be put back.
  */
-export function removeSkill(inv: SkillInventory, id: string): ChangeResult {
+function removeSkillUnlocked(inv: SkillInventory, id: string): ChangeResult {
   const r = inv.skills.find((x) => x.id === id);
   if (!r || !r.removable || !r.path || (r.origin !== 'user' && r.origin !== 'project')) throw new Error('this skill cannot be removed here');
   const src = r.path;
@@ -897,6 +917,8 @@ export function removeSkill(inv: SkillInventory, id: string): ChangeResult {
     return dirs.some((d) => samePath(d, path.dirname(src)));
   });
   if (!parentOk) throw new Error('refusing: not inside a skills folder');
+  // a project's folder may be a link out of the project: never move what it points to
+  if (r.origin === 'project' && (!r.projectPath || !staysIn(r.projectPath, path.dirname(src)))) throw new Error('refusing: this folder leads out of the project');
   const bin = summariesDir('removed-skills');
   if (!bin) throw new Error('cannot use ~/.airecall/removed-skills');
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');

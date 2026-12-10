@@ -92,7 +92,8 @@ export function openTerminal(target: string, argv: string[] | undefined, setting
           return open(['-a', mac.bundle, target]); // Terminal, iTerm and Warp open a window in a folder given this way
       }
     };
-    if (!argv || !validPath(target, 'darwin')) {
+    if (!validPath(target, 'darwin')) throw new Error('refusing that folder path');
+    if (!argv) {
       plain();
       return { terminal: label };
     }

@@ -41,7 +41,7 @@ export function shq(s: string): string {
 }
 
 /** PowerShell single-quoted literal (no expansion; '' escapes '). Also neutralize curly quotes PS treats as quotes. */
-function psq(s: string): string {
+export function psq(s: string): string {
   return `'${s.replace(/['‘’‚‛]/g, (q) => q + q)}'`;
 }
 

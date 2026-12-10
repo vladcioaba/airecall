@@ -18,7 +18,7 @@ import { search } from './search.ts';
 import { computeStats } from './stats.ts';
 import { totalTokens } from './pricing.ts';
 import type { Project, Tool } from './types.ts';
-import { handoff, resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
+import { handoff, psq, resumeArgv, resumeCommand, shq, validPath, validSessionId } from './resume.ts';
 import { HANDOFF_PROMPT, TOOL_IDS, TOOLS, isTool, onPath, startArgv, windowsLine } from './tools.ts';
 import { forget, purge, STORE_FILE, summariesDir } from './store.ts';
 import { ASK_PROMPT, PERIODS_HELP, buildHistory, corpusInRange, historyMarkdown, hm, makeRange, questionFile, summaryPrompt, timesheetText, type Range } from './history.ts';
@@ -57,7 +57,7 @@ function airecall {
   $dir, $tool, $id = $parts
   if (-not [System.IO.Path]::IsPathRooted($dir)) { Write-Error 'airecall: refusing path'; return }
   if ($id -and $id -cnotmatch '^([A-Za-z0-9][A-Za-z0-9._-]{0,127}|\+new|\+handoff)$') { Write-Error 'airecall: refusing session id'; return }
-  if ($tool -cnotmatch '^[a-z][a-z-]{0,31}$') { Write-Error 'airecall: unknown tool'; return }
+  if ($tool -cnotmatch '^[a-z][a-z0-9-]{0,31}$') { Write-Error 'airecall: unknown tool'; return }
   Set-Location -LiteralPath $dir
   # airecall itself maps the tool to its fixed resume command (and re-validates both)
   if ($id) { & $exe run $tool $id } else { & $exe run $tool }
@@ -74,7 +74,7 @@ airecall() {
   __tool="\${__out%%"$__tab"*}"; __id="\${__out#*"$__tab"}"
   case "$__dir" in /*) ;; *) echo "airecall: refusing path" >&2; return 1;; esac
   case "$__id" in +new|+handoff) ;; -*|*[!A-Za-z0-9._-]*) echo "airecall: refusing session id" >&2; return 1;; esac
-  case "$__tool" in ''|-*|*[!a-z-]*) echo "airecall: unknown tool" >&2; return 1;; esac
+  case "$__tool" in ''|-*|*[!a-z0-9-]*) echo "airecall: unknown tool" >&2; return 1;; esac
   cd -- "$__dir" || return
   # airecall itself maps the tool to its fixed resume command (and re-validates both)
   if [ -n "$__id" ]; then command airecall run "$__tool" "$__id"; else command airecall run "$__tool"; fi
@@ -124,8 +124,8 @@ function helpText(): string {
       ['airecall skills [words] [--unused|--updates|--deprecated|--removable] [--all] [--json]', 'your skills: use, on/off, context cost, updates, what to remove (--all: project skills too)'],
       ['airecall move <from> <to> [--sessions id,…|all] [--memory file,…|all] [--files] [--dry-run]', "move a project's Claude Code sessions and memory (--files: the folder too); backed up first"],
       ['airecall move --list | --undo <id>', 'recent moves; put one back'],
-      ['airecall clean <folder> [--items key,…|all] [--yes]', 'delete sessions, agent folders (.claude…) and what the tools keep about a folder; backed up first'],
-      ['airecall clean --list | --undo <id> | --purge <id>', 'recent clean ups; put one back; delete its backup for good'],
+      ['airecall clean <folder> [--tool T | --items key,…|all] [--yes]', 'delete sessions, agent folders (.claude…) and what the tools keep about a folder; --tool: one tool only, project folder left alone; backed up first'],
+      ['airecall bin | clean --undo <id> | clean --purge <id>', 'the recycle bin: what you deleted; restore one; delete one for good (Antigravity CLI conversations are deleted by agy then)'],
       ['airecall check [--budget-day N] [--budget-week N] [--budget-month N] [--json]', 'alerts only; exit 1 if any (cron, status line)'],
       ['airecall trace <session-id> [--limit N] [--json]', "a session's model and tool calls: time, cost, failures"],
       ['airecall stats [filter] [--days N] [--json]', 'tokens and cost by tool, model, project, day'],
@@ -280,8 +280,9 @@ async function main(argv: string[]): Promise<void> {
       const results = search(scan.projects, r ? corpusInRange(scan.corpus, r) : scan.corpus, filter, limit(4, 100));
       if (flags.has('--json')) return void process.stdout.write(JSON.stringify(results, null, 2) + '\n');
       if (!results.length) return fail(`nothing matches "${filter}"${r ? ` between ${r.from} and ${r.to}` : ''}`);
-      const terms = filter.split(/\s+/);
-      const hl = (t: string) => terms.reduce((acc, w) => acc.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (m) => yellow(m)), t);
+      const terms = filter.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      // one pass over the plain text: a later term never matches inside the color codes of an earlier one
+      const hl = (t: string) => (terms.length ? t.replace(new RegExp(terms.join('|'), 'gi'), (m) => yellow(m)) : t);
       for (const r of results.slice(0, dated ? 40 : 15)) {
         process.stdout.write(`${bold(r.name)}  ${dim(tildify(r.path))}\n`);
         for (const h of r.hits) process.stdout.write(`   ${magenta(h.kind.padEnd(8))} ${dim(h.ts ? dayKey(h.ts) : '·'.padEnd(10))} ${hl(oneLine(h.snippet, 140))}\n`);
@@ -396,7 +397,9 @@ async function main(argv: string[]): Promise<void> {
       const scan = await scanAll();
       const projects = filter ? matchProjects(scan, filter) : scan.projects;
       if (format === 'otel') return void process.stdout.write(JSON.stringify(await exportOtel(projects, r, flags.has('--content'))) + '\n');
-      for await (const line of exportEvals(projects, r)) process.stdout.write(line);
+      const content = flags.has('--content');
+      if (!content) process.stderr.write('airecall: prompts and replies left out (input/output); add --content to include them\n');
+      for await (const line of exportEvals(projects, r, content)) process.stdout.write(line);
       return;
     }
     case 'timesheet':
@@ -471,7 +474,10 @@ async function main(argv: string[]): Promise<void> {
         : flags.has('--path')
           ? (resumeCommand(dir) && dir)
           : fresh
-            ? validPath(dir) && `cd ${shq(dir)} && ${fresh.map((a) => (/^[A-Za-z0-9._/:@-]+$/.test(a) ? a : shq(a))).join(' ')}`
+            ? validPath(dir) &&
+              (process.platform === 'win32'
+                ? `Set-Location -LiteralPath ${psq(dir)}; ${fresh.map((a) => (/^[A-Za-z0-9._/:@-]+$/.test(a) ? a : psq(a))).join(' ')}`
+                : `cd ${shq(dir)} && ${fresh.map((a) => (/^[A-Za-z0-9._/:@-]+$/.test(a) ? a : shq(a))).join(' ')}`)
             : resumeCommand(dir, tool, sessionId);
       if (!out) {
         fail('refusing unsafe path or session id');
@@ -547,33 +553,36 @@ async function main(argv: string[]): Promise<void> {
       }
       return;
     }
+    case 'bin':
+      flags.add('--list');
+    // falls through: `airecall bin` = `airecall clean --list`
     case 'clean': {
       const cl = await import('./clean.ts');
       const w = (s: string) => process.stdout.write(s + '\n');
       const what = (c: { sessions: number; project: number; home: number; bytes: number }) =>
         [c.sessions && `${c.sessions} sessions`, c.project && `${c.project} in the project`, c.home && `${c.home} in your home folder`].filter(Boolean).join(', ') + ` (${(c.bytes / 1048576).toFixed(1)} MB)`;
       if (flags.has('--list')) {
-        const list = cl.listCleans();
-        if (!list.length) return void w(dim('No clean ups with a backup.'));
-        for (const c of list) w(`${c.id}  ${c.shown}  ${dim(what(c) + (c.undone ? ', undone' : ''))}`);
-        return;
+        const list = cl.listCleans(5000).filter((c) => !c.undone);
+        if (!list.length) return void w(dim('The recycle bin is empty.'));
+        for (const c of list) w(`${c.id}  ${c.shown}  ${dim(what(c) + (c.pending ? `, ${c.pending} conversation${c.pending === 1 ? '' : 's'} its tool deletes on --purge` : ''))}`);
+        return void w(dim('\nrestore: airecall clean --undo <id> · delete for good: airecall clean --purge <id>'));
       }
       const undo = opt('--undo'), purgeId = opt('--purge');
       try {
         if (undo !== undefined) {
           const r = cl.undoClean(undo);
-          w(`Put back: ${r.record.shown}`);
+          w(`Restored: ${r.record.shown}`);
           for (const s of r.skipped) w(dim(`  left as is: ${s}`));
           return;
         }
         if (purgeId !== undefined) {
-          const r = cl.purgeClean(purgeId);
-          return void w(`Deleted the backup of ${r.shown} for good.`);
+          const r = await cl.purgeClean(purgeId);
+          return void w(`Deleted for good: ${r.shown}.`);
         }
       } catch (e) {
         return fail((e as Error).message);
       }
-      if (args.length !== 1) return fail('usage: airecall clean <folder> [--items key,…|all] [--yes]   (airecall clean --list | --undo <id> | --purge <id>)');
+      if (args.length !== 1) return fail('usage: airecall clean <folder> [--tool T | --items key,…|all] [--yes]   (airecall clean --list | --undo <id> | --purge <id>)');
       const { resolveTarget } = await import('./move.ts');
       const at = resolveTarget(args[0]);
       if (!at) return fail('give the full folder path (or ~/…)');
@@ -585,13 +594,21 @@ async function main(argv: string[]): Promise<void> {
       for (const x of plan.items)
         w(`  ${x.on && !x.blocked ? '■' : '□'} ${x.key}  ${oneLine(x.label, 70)}${x.blocked ? red(`  (${x.blocked})`) : ''}${x.group !== 'session' ? dim(`  ${x.shown.join(', ')}`) : ''}`);
       for (const x of plan.notCleaned) w(dim(`  · ${x}`));
-      const v = opt('--items');
-      const keys = v === undefined ? plan.items.filter((x) => x.on && !x.blocked).map((x) => x.key) : v === 'all' ? plan.items.filter((x) => !x.blocked).map((x) => x.key) : v.split(',').map((x) => x.trim()).filter(Boolean);
+      const v = opt('--items'), only = opt('--tool');
+      if (v !== undefined && only !== undefined) return fail('use --tool or --items, not both');
+      if (only !== undefined && !plan.items.some((x) => x.tool === only && x.group !== 'project')) {
+        if (p.tools.includes(only)) return fail(`${TOOLS[only]?.label ?? only} keeps its sessions here in its own database: delete them in ${TOOLS[only]?.label ?? only}`);
+        return fail(`no ${only} data to delete here (tools in this project: ${p.tools.join(', ')})`);
+      }
+      // --tool: that tool's sessions and home-folder entries only; nothing in the project folder
+      const keys = only !== undefined
+        ? plan.items.filter((x) => x.tool === only && x.group !== 'project' && !x.blocked && (x.group === 'session' || x.on)).map((x) => x.key)
+        : v === undefined ? plan.items.filter((x) => x.on && !x.blocked).map((x) => x.key) : v === 'all' ? plan.items.filter((x) => !x.blocked).map((x) => x.key) : v.split(',').map((x) => x.trim()).filter(Boolean);
       if (!keys.length) return void w(dim('\nnothing to delete'));
-      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'} (■ by default; pick with --items). Add --yes to do it.`));
+      if (!flags.has('--yes')) return void w(dim(`\nwould delete ${keys.length} item${keys.length === 1 ? '' : 's'}${only !== undefined ? `: ${keys.join(', ')}` : ' (■ by default; pick with --items or --tool)'}. Add --yes to do it.`));
       try {
         const r = cl.runClean(scan.projects, p, keys);
-        w(green(`\nDeleted ${what(r)}.`) + dim(` Backup: ${r.backup}. Undo: airecall clean --undo ${r.id}`));
+        w(green(`\nMoved to the recycle bin: ${what(r)}.`) + dim(` Restore: airecall clean --undo ${r.id} · delete for good: airecall clean --purge ${r.id}`));
       } catch (e) {
         return fail((e as Error).message);
       }

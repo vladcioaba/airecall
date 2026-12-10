@@ -5,7 +5,7 @@ its sessions, memory, last replies, tokens and cost. One project can hold sessio
 Code, GitHub Copilot (CLI and VS Code), Codex, Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi Code,
 Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal lands in it, resuming the session.
 
-- **Continue in…** hands a project from one tool to another: AI Recall writes `.airecall/HANDOFF.md`
+- **Continue in ▾** hands a project from one tool to another: AI Recall writes `.airecall/HANDOFF.md`
   (last request and reply, recent prompts, plans, memory, links to the full transcripts) and starts the
   next tool asking it to read that file first.
 - **New project** starts any installed tool in any folder.
@@ -15,12 +15,18 @@ Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal 
   You see a preview first; everything replaced is kept in `~/.airecall/moved/` and **Undo** puts it back.
   Open sessions are refused. Other tools' sessions stay where they are.
 - **Clean up…** deletes what you pick: a project's sessions (all or some, Claude Code, Codex, Copilot CLI,
-  Gemini CLI, Qwen Code, Kimi), its agent folders and files (`.claude/`, `.codex/`, `.gemini/`…; `CLAUDE.md`
+  Gemini CLI, Antigravity CLI, Qwen Code, Kimi), its agent folders and files (`.claude/`, `.codex/`, `.gemini/`…; `CLAUDE.md`
   and other instruction files only if you tick them), and what the tools keep about the folder in your home
   folder: Claude Code's project folder and memory, its `~/.claude.json` entry, its lines in Claude Code's
   prompt history, Codex's trust entry, Gemini CLI's project folder. The project's own files are never
-  touched. Everything goes to `~/.airecall/cleaned/` first: **Undo** puts it back, **Delete backup** frees
-  the space for good.
+  touched. With several tools in one project, **⋯ → Delete <tool> data…** (or *Delete for: <tool> only*
+  in Clean up) takes just that tool's sessions and home-folder entries, leaving the other tools and the
+  project folder alone. Each session row also has its own **Delete**.
+- **Recycle bin** (the bin button under the title, or `b`; `airecall bin`): everything you delete goes
+  here first (`~/.airecall/cleaned/`). **Restore** puts it back; **Delete for good** (or **Empty recycle
+  bin**) is the only step that can't be undone. Antigravity CLI keeps conversations in indexes only it can
+  edit, so in the bin they are just hidden, untouched; Delete for good has `agy conversations clean`
+  delete them (it skips a conversation open in agy, which then stays in the bin).
 - **A project whose folder is gone** shows two buttons. **Recover**: if you moved or renamed the folder,
   AI Recall suggests where it went (a similar name nearby); its sessions, memory and settings follow it,
   and its old prompts and sessions are listed under the new folder from then on. **Delete**: the same
@@ -73,7 +79,10 @@ everything it reads as hostile:
 
 - **Server:** binds and advertises `127.0.0.1` only. Every `/api/*` call needs a random per-run
   key, delivered in the URL fragment (never sent over the network). Other local users, processes
-  and port-forwarders get `401`. The server also checks Host (against DNS rebinding), rejects
+  and port-forwarders get `401`. The browser is started with a one-time link (`/open/<random>`) that
+  forwards once to the page with the key and expires after 2 minutes, so what stays on the browser's
+  command line (readable by other users with `ps`) is worthless; a second use is reported in your
+  terminal. The link printed in your terminal does contain the key. The server also checks Host (against DNS rebinding), rejects
   cross-site fetches (`Sec-Fetch-Site`), requires an exact Origin and JSON on POSTs, and forbids
   framing (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 - **Shell handoff:** no `eval`. `airecall go --handoff` prints `dir<TAB>tool<TAB>session-id`, and the
@@ -98,9 +107,14 @@ everything it reads as hostile:
   saved there, and on any error everything is put back. Running sessions (or ones written in the last two
   minutes) are refused, and so is a tool's project folder while one of its sessions is kept. A project at
   your home folder is never offered its `.claude` etc. (those are the tools' own folders). Prompt-history
-  files are rewritten in one swap, carrying over lines a tool appends meanwhile. Only **Delete backup**
-  (two clicks) or `airecall clean --purge <id>` deletes for good.
-- **Handoff file:** only when you click **Continue in…**, airecall writes `<project>/.airecall/HANDOFF.md`
+  files are rewritten in one swap, carrying over lines a tool appends meanwhile. Only **Delete for good**
+  in the recycle bin (two clicks) or `airecall clean --purge <id>` deletes for good; for Antigravity CLI
+  that runs `agy conversations clean --yes <id>…` (fixed words and checked ids, no shell).
+- **Several AI Recall windows or commands at once:** every change (Clean up, Restore, Delete for good,
+  Move, skills, plugins, the index) takes `~/.airecall/write.lock`; a second one is refused with "Another
+  AI Recall is … right now" and changes nothing. A lock left by a process that is gone is taken over. A
+  session in the recycle bin stays hidden whichever window scanned last.
+- **Handoff file:** only when you pick a tool under **Continue in ▾**, airecall writes `<project>/.airecall/HANDOFF.md`
   and a `.airecall/.gitignore` (`*`). It refuses if `.airecall` is a symlink and never writes through one.
   The next tool gets a fixed prompt (“Read .airecall/HANDOFF.md first…”), never project text on a command line.
 - **Observability:** everything is computed locally from transcripts. `export` writes to stdout only
@@ -121,7 +135,9 @@ everything it reads as hostile:
   | Qwen, Kimi, Goose, Cline, VS Code | their documented folders | no per-skill setting: Remove only |
 
   Settings files keep every other key; a file with comments (JSONC) is refused rather than rewritten,
-  and a symlinked file is written through, not replaced. Skill names and paths come from AI Recall's own
+  and a symlinked file in your home folder is written through, not replaced. In a project folder (which
+  may be a cloned repo), a skills folder, skill, command or settings file that links out of the project
+  is not read, changed or removed. Skill names and paths come from AI Recall's own
   scan, never from the browser. Remove moves the folder into `~/.airecall/removed-skills/<time>-<name>/`
   with a `RESTORE.txt`; it refuses anything that is not directly inside a skills folder. Plugins are
   changed by Claude Code itself (`claude plugin enable|disable|uninstall --scope …`). Update checks
@@ -194,7 +210,9 @@ airecall move ~/old ~/new --files     # move the folder itself, with all its ses
 airecall move --list | --undo <id>    # recent moves; put one back from ~/.airecall/moved/
 airecall clean ~/old-project          # preview what Clean up would delete (■ = ticked by default)
 airecall clean ~/old-project --yes    # do it (pick with --items key,…|all); backed up first
-airecall clean --list | --undo <id> | --purge <id>   # recent clean ups; put one back; delete its backup
+airecall clean ~/app --tool codex     # only Codex's sessions and settings for the folder; folder left alone
+airecall bin                         # the recycle bin (= clean --list)
+airecall clean --undo <id> | --purge <id>   # restore one; delete one for good
 airecall check                    # alerts only; exit 1 if any (AIRECALL_BUDGET="day=20,week=100")
 airecall trace <session-id>       # a session's timeline (Claude Code)
 airecall timesheet --period last-week   # active hours per project per day
@@ -212,7 +230,10 @@ Picker details: random free port per run. **Resume here** starts the agent (`cla
 ran `airecall` from; when you quit it you're back in your previous folder (or still in the project,
 with the optional shell function). **Resume in new window** opens another terminal window in the project
 and resumes the session there (**Start in new window** when there is nothing to resume), keeping the
-picker open. **Open ▾** has Open Folder, Open Terminal in Folder (a plain shell) and Open in VS Code;
+picker open. When a project has sessions from more than one CLI, both buttons (and Copy resume cmd)
+become menus that ask which one to resume, listing each tool's latest session; Enter opens that menu.
+**Continue in ▾** lists the installed tools to hand the project to (a new window, or *here* in the
+picker). **Open ▾** has Open Folder, Open Terminal in Folder (a plain shell) and Open in VS Code;
 **⋯** has Move to… and Clean up….
 
 New windows open in the terminal you started AI Recall from (Terminal, iTerm2, Ghostty, WezTerm, kitty,
@@ -279,7 +300,7 @@ CLI, Codex and Gemini CLI give calls and failures; the others give counts.
 | | `~/.claude/sessions/*.json` | currently running sessions |
 | Copilot CLI | `~/.copilot/session-state/*/` | workspace.yaml, events.jsonl, plan.md, session.db todos |
 | VS Code family | `…/User/workspaceStorage/*/chatSessions` | Copilot Chat sessions (Code, Insiders, Cursor, Windsurf, VSCodium) |
-| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | sessions (format not yet verified) |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl`, `~/.codex/archived_sessions/` | sessions: prompts (not Codex's own environment/AGENTS.md text), model, tool calls incl. apply_patch, tokens from its running totals (format from Codex's source, not yet checked against a real install) |
 | Gemini CLI | `~/.gemini/projects.json`, `~/.gemini/tmp/<project>/chats/session-*.jsonl` | sessions: summary, prompts, last reply, tokens, models, tools (format taken from Gemini CLI's source; Gemini tokens are counted but not priced) |
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/conversation_summaries.db`, `history.jsonl` | conversations: title, folder, times, your prompts (read-only SQLite; the conversation files themselves are not read yet, so no tokens or replies). Resume: `agy --conversation <id>` |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite: `session_v2`, `session_message`) | sessions: title, folder, tokens, cost, model, last prompt/reply |

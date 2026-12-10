@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validSessionId } from './resume.ts';
 import type { Session, SessionSkills, SkillUse } from './types.ts';
-import { HOME, num, skillName, text } from './util.ts';
+import { HOME, num, oneLine, pidAlive, redact, safeKey, skillName, text } from './util.ts';
 
 /**
  * airecall's own persistent index (~/.airecall/sessions.json).
@@ -16,7 +16,8 @@ import { HOME, num, skillName, text } from './util.ts';
  *  - entries older than AIRECALL_INDEX_DAYS (default 365) or beyond 10k sessions are dropped
  *  - `airecall forget <project|session>` / `airecall purge` delete data
  *  - AIRECALL_NO_INDEX=1 disables it entirely
- * Its other files: aliases.json (moved folders) and the backups of Move to… and Clean up.
+ * Its other files: aliases.json (moved folders), the backups of Move to… and Clean up (the recycle bin),
+ * and write.lock while one AI Recall (window, picker or command) changes anything.
  */
 const DIR = process.env.AIRECALL_DATA ?? path.join(HOME, '.airecall');
 const FILE = path.join(DIR, 'sessions.json');
@@ -81,12 +82,63 @@ function sanitize(e: any): Entry | undefined {
   const s = e?.session;
   if (!s || typeof e.path !== 'string' || !validSessionId(s.id)) return undefined;
   if (!isTool(s.tool)) return undefined;
-  const { firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, title, events, turnMs, commits, maxRepeat, skills, ...rest } = s;
-  void firstPrompt, lastPrompt, lastReply, lastReplyAt, running, file, archived, events, turnMs;
+  const { firstPrompt, title, commits, maxRepeat, skills } = s;
+  // several tools have no title, so their adapters show the first prompt's opening words: those are prompt
+  // text, and the index keeps none (README). A title the tool itself wrote is kept.
+  const head = typeof title === 'string' ? title.replace(/…$/, '').trim() : '';
+  const fromPrompt = !!head && typeof firstPrompt === 'string' && oneLine(redact(firstPrompt), 4000).startsWith(head);
   // keep numbers; commits without their subjects, loops without the command
   const keptCommits = Array.isArray(commits) ? commits.filter((c: any) => /^[0-9a-f]{7,40}$/.test(c?.hash)).slice(0, 100).map((c: any) => ({ hash: c.hash, ts: Number(c.ts) || undefined })) : undefined;
   const loop = maxRepeat && typeof maxRepeat.tool === 'string' ? { tool: text(maxRepeat.tool) ?? '', count: Number(maxRepeat.count) || 0, ts: Number(maxRepeat.ts) || undefined } : undefined;
-  return { path: e.path, seenAt: Number(e.seenAt) || 0, session: { ...rest, title: text(title), commits: keptCommits?.length ? keptCommits : undefined, maxRepeat: loop, skills: keepSkills(skills) } };
+  // only these fields, each checked: a field added to Session later is not stored until it is listed here
+  const session: Session = {
+    tool: s.tool, id: s.id,
+    title: fromPrompt ? undefined : text(title),
+    branch: text(s.branch),
+    start: when(s.start), end: when(s.end),
+    userMessages: count(s.userMessages), assistantMessages: count(s.assistantMessages), toolCalls: count(s.toolCalls),
+    models: Array.isArray(s.models) ? s.models.slice(0, 20).map(safeKey).filter((m: string | undefined): m is string => !!m) : undefined,
+    tokens: usage(s.tokens),
+    costUSD: count(s.costUSD), linesAdded: count(s.linesAdded), linesRemoved: count(s.linesRemoved), premiumRequests: count(s.premiumRequests),
+    topTools: numbers(s.topTools, 200),
+    usageDaily: daily(s.usageDaily, (v) => perKey(v, 50, usage)),
+    activeDaily: daily(s.activeDaily, count),
+    toolStats: perKey(s.toolStats, 200, (t) => (t && typeof t === 'object' ? { calls: num(t.calls), errors: num(t.errors), denied: num(t.denied), ms: num(t.ms), timed: num(t.timed) } : undefined)),
+    cliVersion: typeof s.cliVersion === 'string' && /^[\w.+-]{1,40}$/.test(s.cliVersion) ? s.cliVersion : undefined,
+    commits: keptCommits?.length ? keptCommits : undefined,
+    maxRepeat: loop,
+    skills: keepSkills(skills),
+  };
+  return { path: e.path, seenAt: Number(e.seenAt) || 0, session };
+}
+
+const count = (v: unknown) => num(v) || undefined;
+const when = (v: unknown) => (num(v) > 0 && num(v) < 1e13 ? num(v) : undefined);
+function usage(v: any): Session['tokens'] {
+  if (!v || typeof v !== 'object') return undefined;
+  return { input: num(v.input), output: num(v.output), cacheRead: num(v.cacheRead), cacheWrite: num(v.cacheWrite), cacheWrite1h: num(v.cacheWrite1h) || undefined };
+}
+/** a map with safe keys, each value checked by `f` (dropped when undefined) */
+function perKey<T>(v: any, max: number, f: (x: any) => T | undefined): Record<string, T> | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const out: Record<string, T> = Object.create(null);
+  for (const [k, x] of Object.entries<any>(v).slice(0, max)) {
+    const key = safeKey(k);
+    const val = key ? f(x) : undefined;
+    if (key && val !== undefined) out[key] = val;
+  }
+  return out;
+}
+const numbers = (v: any, max: number) => perKey(v, max, (x) => num(x));
+/** per local day (YYYY-MM-DD), the last two years at most */
+function daily<T>(v: any, f: (x: any) => T | undefined): Record<string, T> | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const out: Record<string, T> = Object.create(null);
+  for (const [k, x] of Object.entries<any>(v).slice(-800)) {
+    const val = /^\d{4}-\d{2}-\d{2}$/.test(k) ? f(x) : undefined;
+    if (val !== undefined) out[k] = val;
+  }
+  return out;
 }
 
 /** Skill counts only: the list of offered names is rebuilt from live transcripts, never stored. */
@@ -134,12 +186,17 @@ function writePrivate(file: string, data: string): void {
   const tmp = path.join(DIR, `.${path.basename(file, '.json')}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   try {
-    fs.writeSync(fd, data);
-    fs.fchmodSync(fd, 0o600);
-  } finally {
-    fs.closeSync(fd);
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fchmodSync(fd, 0o600);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true }); // no temp file left behind on a full disk etc.
+    throw e;
   }
-  fs.renameSync(tmp, file);
 }
 
 function prune(store: Stored): void {
@@ -159,33 +216,186 @@ function prune(store: Stored): void {
 /**
  * Merge live sessions into the store; return stored sessions that are no longer live (archived).
  */
-export function syncStore(live: { path: string; session: Session }[]): { path: string; session: Session }[] {
+/**
+ * Merge this scan's sessions into the index and return the stored ones no longer on disk (archived).
+ * `binned`: `tool:id` of sessions in the recycle bin, read under the write lock: another window may have
+ * deleted one after this scan read the disk, and it must not come back through this scan's older view.
+ * While another AI Recall holds the lock, the index is only read (this scan's additions wait for the next).
+ */
+export function syncStore(live: { path: string; session: Session }[], binned: () => Set<string> = () => new Set()): { path: string; session: Session }[] {
   if (!storeEnabled()) return [];
-  const store = loadStore();
-  const liveKeys = new Set<string>();
-  const now = Date.now();
-  for (const { path: p, session } of live) {
-    if (!validSessionId(session.id)) continue;
-    if (session.running && !session.file) continue; // live-only stub, nothing worth keeping
-    const k = key(session);
-    liveKeys.add(k);
-    const e = sanitize({ path: p, session, seenAt: now });
-    if (e) store.sessions[k] = e;
-  }
-  prune(store);
-  const archived = Object.entries(store.sessions)
-    .filter(([k]) => !liveKeys.has(k))
-    .map(([, v]) => ({ path: v.path, session: { ...v.session, archived: true } }));
+  const sync = (write: boolean) => {
+    const store = loadStore();
+    const gone = binned();
+    const liveKeys = new Set<string>();
+    const now = Date.now();
+    for (const { path: p, session } of live) {
+      if (!validSessionId(session.id)) continue;
+      if (session.running && !session.file) continue; // live-only stub, nothing worth keeping
+      const k = key(session);
+      liveKeys.add(k);
+      if (gone.has(k)) continue;
+      const e = sanitize({ path: p, session, seenAt: now });
+      if (e) store.sessions[k] = e;
+    }
+    prune(store);
+    const archived = Object.entries(store.sessions)
+      .filter(([k]) => !liveKeys.has(k) && !gone.has(k))
+      .map(([, v]) => ({ path: v.path, session: { ...v.session, archived: true } }));
+    if (write)
+      try {
+        writeStore(store);
+      } catch {
+        /* read-only home etc. — still return what we have */
+      }
+    return archived;
+  };
   try {
-    writeStore(store);
+    return withWriteLock('updating its index', () => sync(true));
   } catch {
-    /* read-only home etc. — still return what we have */
+    return sync(false); // busy (another AI Recall is writing) or ~/.airecall unusable: read only
   }
-  return archived;
+}
+
+// ---------- one writer at a time ----------
+// Several AI Recall processes can run at once (a dashboard, pickers, commands). Everything that changes
+// files (Clean up, Restore, Delete for good, Move, skills, aliases, the index) runs under this lock, so
+// two windows never interleave changes to the same project. The lock is a file made with O_EXCL; one left
+// by a process that is gone (or older than an hour) is taken over. Re-entrant within a process.
+const LOCK = path.join(DIR, 'write.lock');
+const LOCK_STALE_MS = 60 * 60_000; // only for a pid reused by another program since
+let lockDepth = 0;
+
+export class BusyError extends Error {}
+
+function lockHolder(file = LOCK): { pid?: number; at?: number; what?: string; mtime: number } | undefined {
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile()) return { mtime: st.mtimeMs }; // a link or folder there: not read, removed once old (stale)
+    let d: any = {};
+    try {
+      d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      /* being written right now */
+    }
+    return { pid: Number.isInteger(d?.pid) ? d.pid : undefined, at: Number(d?.at) || undefined, what: typeof d?.what === 'string' ? d.what.slice(0, 80) : undefined, mtime: st.mtimeMs };
+  } catch {
+    return undefined;
+  }
+}
+
+let asyncHeld = false; // held by an async job (claude plugin …) across awaits
+let myAt = 0; // our lock's `at`, so release only removes our own
+
+const busy = (h?: { pid?: number; what?: string }) =>
+  new BusyError(`Another AI Recall${h?.pid ? ` (process ${h.pid})` : ''} is ${h?.what ?? 'changing things'} right now. Nothing was changed: try again when it is done.`);
+
+/**
+ * Remove a lock judged stale, without ever removing one taken meanwhile by someone else.
+ * Takeovers are serialized by a second O_EXCL file (write.lock.break): only its holder removes a stale
+ * lock, and only after reading it again. A stale lock's owner is gone, so nobody else can remove it
+ * between that read and the removal, and nobody can create a new one while it is still there.
+ */
+function takeOver(h: { pid?: number; at?: number; mtime: number }): void {
+  const brk = `${LOCK}.break`;
+  let fd: number;
+  try {
+    fd = fs.openSync(brk, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+  } catch (e: any) {
+    if (e?.code !== 'EEXIST') throw e;
+    // another process is taking over right now (microseconds); one left by a crash goes after 10 s
+    const st = fs.lstatSync(brk, { throwIfNoEntry: false });
+    if (st && Date.now() - st.mtimeMs > 10_000) fs.rmSync(brk, { force: true });
+    return;
+  }
+  try {
+    fs.closeSync(fd);
+    const again = lockHolder();
+    if (again && again.pid === h.pid && again.at === h.at && again.mtime === h.mtime) fs.rmSync(LOCK, { force: true });
+  } finally {
+    fs.rmSync(brk, { force: true });
+  }
+}
+
+function acquire(what: string): void {
+  if (!safeDir(true)) throw new Error('cannot use ~/.airecall (is it yours, and not a link?)');
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (attempt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 * attempt); // brief backoff
+    let fd: number;
+    try {
+      fd = fs.openSync(LOCK, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    } catch (e: any) {
+      if (e?.code !== 'EEXIST') throw e;
+      const h = lockHolder();
+      if (!h) continue; // released meanwhile
+      const age = Date.now() - (h.at ?? h.mtime);
+      // no pid yet: its writer is between create and write, unless the file is old (it crashed there).
+      // Our own pid while this process holds nothing: a dead process whose pid we were given.
+      const stale = h.pid === undefined ? Date.now() - h.mtime > 5_000 : (h.pid === process.pid && !asyncHeld) || !pidAlive(h.pid) || age > LOCK_STALE_MS;
+      if (!stale) throw busy(h);
+      takeOver(h);
+      continue;
+    }
+    let ok = false;
+    try {
+      myAt = Date.now() + attempt; // unique per take, even within one millisecond
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: myAt, what }));
+      ok = true;
+    } finally {
+      fs.closeSync(fd);
+      if (!ok) fs.rmSync(LOCK, { force: true }); // never leave an empty lock behind
+    }
+    return;
+  }
+  throw busy(lockHolder());
+}
+
+function release(): void {
+  const h = lockHolder();
+  if (h?.pid === process.pid && h.at === myAt) fs.rmSync(LOCK, { force: true });
+}
+
+/**
+ * Run `fn` holding the write lock. Throws BusyError when another live AI Recall holds it
+ * ("Another AI Recall is cleaning up a project right now…"); nothing has been changed then.
+ */
+export function withWriteLock<T>(what: string, fn: () => T): T {
+  if (lockDepth > 0) {
+    // re-entrant: a synchronous call stack can't interleave with anything else in this process
+    lockDepth++;
+    try {
+      return fn();
+    } finally {
+      lockDepth--;
+    }
+  }
+  if (asyncHeld) throw busy({ pid: process.pid, what: 'running a claude plugin command' });
+  acquire(what);
+  lockDepth = 1;
+  try {
+    return fn();
+  } finally {
+    lockDepth = 0;
+    release();
+  }
+}
+
+/** The same for work that awaits (a `claude plugin …` run): nothing else in this process writes meanwhile. */
+export async function withWriteLockAsync<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  if (asyncHeld || lockDepth > 0) throw busy({ pid: process.pid, what: 'changing things' });
+  acquire(what);
+  asyncHeld = true;
+  try {
+    return await fn();
+  } finally {
+    asyncHeld = false;
+    release();
+  }
 }
 
 /** Delete stored sessions whose id or project path matches. Returns how many were removed. */
 export function forget(match: (e: { key: string; path: string; id: string }) => boolean): number {
+  return withWriteLock('forgetting sessions', () => {
   const store = loadStore();
   let n = 0;
   for (const [k, e] of Object.entries(store.sessions)) {
@@ -196,10 +406,12 @@ export function forget(match: (e: { key: string; path: string; id: string }) => 
   }
   if (n) writeStore(store);
   return n;
+  });
 }
 
 /** Take stored sessions out of the index (for Clean up), returning them as they were so Undo can put them back. */
 export function takeEntries(keys: string[]): Record<string, unknown> {
+  return withWriteLock('changing the index', () => {
   const store = loadStore();
   const out: Record<string, unknown> = Object.create(null);
   for (const k of keys) {
@@ -210,10 +422,12 @@ export function takeEntries(keys: string[]): Record<string, unknown> {
   }
   if (Object.keys(out).length) writeStore(store);
   return out;
+  });
 }
 
 /** Put stored sessions back (Undo of Clean up); one already there again is left as it is. */
 export function putEntries(entries: Record<string, unknown>): number {
+  return withWriteLock('changing the index', () => {
   const store = loadStore();
   let n = 0;
   for (const [k, v] of Object.entries(entries)) {
@@ -226,6 +440,7 @@ export function putEntries(entries: Record<string, unknown>): number {
   }
   if (n) writeStore(store);
   return n;
+  });
 }
 
 // Folder aliases (~/.airecall/aliases.json): after a project folder moved, what the tools still file
@@ -247,12 +462,14 @@ export function loadAliases(): Map<string, string> {
 
 /** Point `from` at `to`, or (to undefined) forget `from`, but only if it still points at `expect`. */
 export function setAlias(from: string, to: string | undefined, expect?: string): boolean {
-  const all = loadAliases();
-  if (expect !== undefined && all.get(from) !== expect) return false;
-  if (to === undefined) all.delete(from);
-  else all.set(from, to);
-  writePrivate(ALIASES, JSON.stringify({ version: 1, aliases: Object.fromEntries(all) }, null, 1));
-  return true;
+  return withWriteLock('changing folder aliases', () => {
+    const all = loadAliases();
+    if (expect !== undefined && all.get(from) !== expect) return false;
+    if (to === undefined) all.delete(from);
+    else all.set(from, to);
+    writePrivate(ALIASES, JSON.stringify({ version: 1, aliases: Object.fromEntries(all) }, null, 1));
+    return true;
+  });
 }
 
 // Settings (~/.airecall/settings.json): choices made in the page, e.g. which terminal opens.
@@ -279,13 +496,15 @@ export function saveSettings(change: Settings): Settings {
 
 /** Remove the whole index file. */
 export function purge(): boolean {
-  try {
-    const st = fs.lstatSync(FILE);
-    fs.unlinkSync(FILE);
-    return st.isFile() || st.isSymbolicLink();
-  } catch {
-    return false;
-  }
+  return withWriteLock('deleting its index', () => {
+    try {
+      const st = fs.lstatSync(FILE);
+      fs.unlinkSync(FILE);
+      return st.isFile() || st.isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
 }
 
 export const STORE_FILE = FILE;

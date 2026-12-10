@@ -1,18 +1,29 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Contribution, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, clean, dict, eachJsonl, join, oneLine, readdir, redact, safeKey, stat, str, toMs, Activity, ToolTracker, Turns } from '../util.ts';
+import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, readdir, redact, safeKey, str, toMs, Activity, ToolTracker, Turns } from '../util.ts';
 
 const ROOT = process.env.CODEX_HOME ?? join(HOME, '.codex');
 
 /**
- * OpenAI Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
- * First record is `session_meta` with payload.cwd. Format unverified on this machine — parsed defensively.
+ * OpenAI Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (and archived_sessions/, where
+ * archived ones go). First record is `session_meta` with payload.cwd; `turn_context` names the model;
+ * `response_item`s are messages and tool calls (function_call, local_shell_call, custom_tool_call such
+ * as apply_patch); `event_msg` token_count carries the running total_token_usage. Codex puts its
+ * environment and AGENTS.md text in as user messages: those aren't counted as prompts.
+ * Format unverified on this machine (no Codex here) — parsed defensively.
  */
 export async function scanCodex(): Promise<Contribution[]> {
   const out: Contribution[] = [];
-  for (const file of walkRollouts(join(ROOT, 'sessions'))) {
+  for (const file of [...walkRollouts(join(ROOT, 'sessions')), ...walkRollouts(join(ROOT, 'archived_sessions'))]) {
     let cwd = '';
-    const s: Session = { tool: 'codex', id: file.split('/').pop()!.replace(/\.jsonl$/, ''), file, userMessages: 0, assistantMessages: 0, toolCalls: 0, topTools: dict() };
+    const s: Session = {
+      tool: 'codex', id: path.basename(file, '.jsonl'), file, userMessages: 0, assistantMessages: 0, toolCalls: 0, topTools: dict(),
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, usageDaily: dict(),
+    };
+    let model: string | undefined;
+    let total = { input: 0, cached: 0, output: 0 }; // the last running total seen
     const models = new Set<string>();
     const turns = new Turns();
     const tracker = new ToolTracker();
@@ -36,27 +47,47 @@ export async function scanCodex(): Promise<Contribution[]> {
       if (o.type === 'turn_context') {
         const m = safeKey(p.model);
         if (m) models.add(m);
+        if (m) model = m;
+      }
+      if (o.type === 'event_msg' && p.type === 'token_count' && p.info?.total_token_usage) {
+        // a running total (OpenAI counting: input includes cached, output includes reasoning). Count what
+        // it grew by, so a repeated event adds nothing; a smaller total starts a new count.
+        const t = p.info.total_token_usage;
+        const now = { input: num(t.input_tokens), cached: num(t.cached_input_tokens), output: num(t.output_tokens) };
+        const fresh = now.input < total.input || now.output < total.output;
+        const d = fresh ? now : { input: now.input - total.input, cached: Math.max(0, now.cached - total.cached), output: now.output - total.output };
+        total = now;
+        const usage = { input: Math.max(0, d.input - d.cached), output: d.output, cacheRead: d.cached, cacheWrite: 0 };
+        if (usage.input || usage.output || usage.cacheRead) {
+          s.tokens!.input += usage.input;
+          s.tokens!.output += usage.output;
+          s.tokens!.cacheRead += usage.cacheRead;
+          addDaily(s.usageDaily!, ts, model ?? 'unknown', usage);
+        }
       }
       if (p.type === 'message' && p.role === 'user') {
-        s.userMessages!++;
         const text = Array.isArray(p.content) ? p.content.map((c: any) => c?.text ?? '').join(' ') : '';
-        turns.onPrompt(text, ts);
-        if (!s.firstPrompt && text && !text.startsWith('<')) s.firstPrompt = oneLine(redact(text), 200);
+        // Codex's own context (<environment_context>, <user_instructions>, AGENTS.md text) is not a prompt
+        if (text && !/^\s*(<[\w-]+>|# AGENTS\.md instructions for )/.test(text)) {
+          s.userMessages!++;
+          turns.onPrompt(text, ts);
+          if (!s.firstPrompt) s.firstPrompt = oneLine(redact(text), 200);
+        }
       }
       if (p.type === 'message' && p.role === 'assistant') {
         s.assistantMessages!++;
         turns.onReply(Array.isArray(p.content) ? p.content.map((c: any) => (typeof c?.text === 'string' ? c.text : '')).join('\n') : '', ts);
       }
-      if (p.type === 'function_call' || p.type === 'local_shell_call') {
+      if (p.type === 'function_call' || p.type === 'local_shell_call' || p.type === 'custom_tool_call') {
         s.toolCalls!++;
         const n = safeKey(p.name) ?? safeKey(p.type);
         if (n) s.topTools![n] = (s.topTools![n] ?? 0) + 1;
-        let args: unknown = p.action ?? p.arguments;
+        let args: unknown = p.action ?? p.arguments ?? (typeof p.input === 'string' ? { input: p.input } : undefined);
         if (typeof args === 'string') try { args = JSON.parse(args); } catch {}
         tracker.start(p.call_id, n, ts, args);
         turns.touch(ts);
       }
-      if (p.type === 'function_call_output' || p.type === 'local_shell_call_output') {
+      if (p.type === 'function_call_output' || p.type === 'local_shell_call_output' || p.type === 'custom_tool_call_output') {
         // output: JSON {output, metadata:{exit_code}} (older) or text starting "Exit code: N"
         const raw = typeof p.output === 'string' ? p.output : typeof p.output?.content === 'string' ? p.output.content : '';
         let out = raw, code: number | undefined;
@@ -82,10 +113,12 @@ export async function scanCodex(): Promise<Contribution[]> {
   return out;
 }
 
+/** Rollout files under `dir`; links (to files or folders) are not followed. */
 function* walkRollouts(dir: string, depth = 0): Generator<string> {
   for (const name of readdir(dir)) {
     const p = join(dir, name);
-    if (name.endsWith('.jsonl')) yield p;
-    else if (depth < 4 && stat(p)?.isDirectory()) yield* walkRollouts(p, depth + 1);
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (name.endsWith('.jsonl') && st?.isFile()) yield p;
+    else if (depth < 4 && st?.isDirectory()) yield* walkRollouts(p, depth + 1);
   }
 }

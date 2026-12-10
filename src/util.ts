@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -147,7 +148,7 @@ export function slug(p: string): string {
 export function parseFrontmatter(text: string): { meta: Record<string, string>; body: string } {
   const m = /^---\n([\s\S]*?)\n---\n?/.exec(text);
   if (!m) return { meta: {}, body: text };
-  const meta: Record<string, string> = {};
+  const meta: Record<string, string> = Object.create(null);
   for (const line of m[1].split('\n')) {
     const kv = /^\s*([\w-]+):\s*(.*)$/.exec(line);
     if (kv && kv[2]) meta[kv[1]] = kv[2].replace(/^["']|["']$/g, '').replace(/\\(["'])/g, '$1');
@@ -157,7 +158,7 @@ export function parseFrontmatter(text: string): { meta: Record<string, string>; 
 
 /** Minimal flat YAML (key: value per line). Enough for Copilot workspace.yaml. */
 export function parseFlatYaml(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const line of text.split('\n')) {
     const kv = /^([\w-]+):\s*(.*)$/.exec(line);
     if (kv) out[kv[1]] = kv[2].replace(/^["']|["']$/g, '');
@@ -167,7 +168,8 @@ export function parseFlatYaml(text: string): Record<string, string> {
 
 const SECRET_PATTERNS: [RegExp, boolean][] = [
   // [pattern, keepsGroup1Prefix]
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END[^-]*-----|$)/g, false],
+  // bounded repeats after \b: an unbounded [\w-]* there backtracks quadratically on text like a-a-a-a…
+  [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END[^-]*-----|$)/g, false],
   [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, false],
   [/\bsk-[A-Za-z0-9_-]{16,}/g, false],
   [/\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g, false],
@@ -185,9 +187,9 @@ const SECRET_PATTERNS: [RegExp, boolean][] = [
   [/\bhf_[A-Za-z0-9]{30,}/g, false],
   [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, false],
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, false],
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s\/:@"']+:)[^\s@\/"']+(?=@)/gi, true], // scheme://user:PASSWORD@
+  [/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s\/:@"']{1,256}:)[^\s@\/"']{1,512}(?=@)/gi, true], // scheme://user:PASSWORD@
   [/(\bBearer\s+)[A-Za-z0-9._~+\/-]{16,}=*/g, true],
-  [/(\b[\w-]*(?:api[_-]?key|access[_-]?key|secret|token|passw(?:or)?d|pwd|credential)s?["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi, true],
+  [/(\b[\w-]{0,60}(?:api[_-]?key|access[_-]?key|secret|token|passw(?:or)?d|pwd|credential)s?["']?\s{0,8}[:=]\s{0,8}["']?)[^\s"',;]{4,}/gi, true],
   [/(--?(?:password|passwd|token|api-key|secret)[ =])[^\s"']{4,}/gi, true],
 ];
 
@@ -222,7 +224,82 @@ export function pidAlive(pid: number): boolean {
 }
 
 export function tildify(p: string): string {
-  return clean(p.startsWith(HOME) ? '~' + p.slice(HOME.length) : p);
+  return clean(p === HOME ? '~' : p.startsWith(HOME + path.sep) ? '~' + p.slice(HOME.length) : p);
+}
+
+/**
+ * Replace a file's contents in one step: write a temp file next to it (random name, created
+ * exclusively and never through a link, private until renamed), then rename it over the file.
+ * Keeps the file's mode (new files: 0600). A file that is a symlink (dotfile managers) is replaced
+ * at its target, so the link stays. The temp file is removed when anything fails.
+ */
+export function replaceFile(file: string, body: string, mode?: number, links: 'follow' | 'refuse' = 'follow'): void {
+  let target = file;
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    // 'refuse' for files AI Recall owns or that a project folder could plant (a memory index, a manifest)
+    if (links === 'refuse') throw new Error(`${file} is a link: not writing through it`);
+    target = fs.realpathSync(file);
+  }
+  const tmp = tempBeside(target, body, mode);
+  try {
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/**
+ * Write `body` to a new private temp file next to `target` (random name, O_EXCL|O_NOFOLLOW, so never
+ * through a planted link), with `target`'s mode or `mode`. Returns its path; the caller renames it over
+ * `target` or removes it.
+ */
+export function tempBeside(target: string, body: string, mode?: number): string {
+  const st = fs.statSync(target, { throwIfNoEntry: false });
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.airecall-${crypto.randomBytes(6).toString('hex')}`);
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+  try {
+    fs.writeFileSync(fd, body);
+    fs.fchmodSync(fd, mode ?? (st ? st.mode & 0o777 : 0o600));
+  } catch (e) {
+    fs.closeSync(fd);
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+  fs.closeSync(fd);
+  return tmp;
+}
+
+/**
+ * True when `p` is `root` or inside it once every symlink on the way is resolved. A path that
+ * doesn't exist yet is judged by its deepest existing folder; a dangling link is refused (writing
+ * through it would create its target somewhere else). For files in a project folder, which may come
+ * from a cloned repository: a link may point anywhere.
+ */
+export function staysIn(root: string, p: string): boolean {
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync.native(root);
+  } catch {
+    return false;
+  }
+  let cur = path.resolve(p);
+  const tail: string[] = [];
+  for (;;) {
+    let real: string | undefined;
+    try {
+      real = fs.realpathSync.native(cur);
+    } catch {}
+    if (real !== undefined) {
+      const rel = path.relative(realRoot, path.join(real, ...tail.reverse()));
+      return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+    }
+    if (fs.lstatSync(cur, { throwIfNoEntry: false })) return false; // exists but won't resolve: a dangling link
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    tail.push(path.basename(cur));
+    cur = up;
+  }
 }
 
 export function join(...p: string[]): string {
@@ -483,4 +560,54 @@ export class Activity {
   result(): Record<string, number> | undefined {
     return Object.keys(this.daily).length ? this.daily : undefined;
   }
+}
+
+/**
+ * TOML, per line: true when the line starts outside any multi-line string or array, so a `[table]`
+ * header can only be there. Scanned left to right, so whichever opens first wins ('"""' inside a
+ * one-line string is just text). Used wherever ~/.codex/config.toml is edited by line.
+ */
+export function tomlTopLevel(lines: string[]): boolean[] {
+  const top: boolean[] = [];
+  let str: '"""' | "'''" | undefined;
+  let depth = 0;
+  for (const l of lines) {
+    top.push(!str && depth === 0);
+    // left to right, so whichever opens first wins: '"""' inside a one-line string is just text
+    let code = ''; // the line without strings and comments
+    let i = 0;
+    while (i < l.length) {
+      if (str) {
+        // inside a multi-line string: """ takes backslash escapes, ''' doesn't
+        if (str === '"""' && l[i] === '\\') i += 2;
+        else if (l.startsWith(str, i)) {
+          i += 3;
+          while (l[i] === str[0]) i++; // up to two quotes may end the string's text right before it
+          str = undefined;
+          code += '""';
+        } else i++;
+        continue;
+      }
+      const c = l[i]!;
+      if (c === '#') break;
+      if (l.startsWith('"""', i) || l.startsWith("'''", i)) {
+        str = l.slice(i, i + 3) as '"""' | "'''";
+        i += 3;
+      } else if (c === '"') {
+        for (i++; i < l.length && l[i] !== '"'; ) i += l[i] === '\\' ? 2 : 1;
+        i++;
+        code += '""';
+      } else if (c === "'") {
+        const end = l.indexOf("'", i + 1);
+        i = end < 0 ? l.length : end + 1;
+        code += '""';
+      } else {
+        code += c;
+        i++;
+      }
+    }
+    if (depth === 0 && /^\s*\[/.test(code)) continue; // a header line
+    for (const ch of code) depth = ch === '[' ? depth + 1 : ch === ']' ? Math.max(0, depth - 1) : depth;
+  }
+  return top;
 }

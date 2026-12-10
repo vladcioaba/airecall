@@ -67,7 +67,9 @@ async function load(refresh = false) {
     if (data.errors?.length) toast('Some sources failed: ' + data.errors.join('; '));
     renderChips();
     renderList();
-    const [hid, htab, hsess] = decodeURIComponent(location.hash.slice(1)).split('/');
+    let hash = '';
+    try { hash = decodeURIComponent(location.hash.slice(1)); } catch {} // a bad % escape: start on the list
+    const [hid, htab, hsess] = hash.split('/');
     if (hid === 'stats') showStats(Number(htab) || 0);
     else if (hid === 'health') showHealth(htab === undefined ? 30 : Number(htab) || 0);
     else if (hid === 'more') showMore();
@@ -151,9 +153,9 @@ function onQuery(q) {
 
 function highlight(text) {
   const terms = state.q.trim().split(/\s+/).filter(Boolean).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const html = esc(text);
-  if (!terms.length) return html;
-  return html.replace(new RegExp(`(${terms.map((t) => esc(t)).join('|')})`, 'gi'), '<mark>$1</mark>');
+  if (!terms.length) return esc(text);
+  // match the plain text, escape each piece: a term never lands inside an entity like &amp;
+  return String(text ?? '').split(new RegExp(`(${terms.join('|')})`, 'gi')).map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
 }
 
 function renderChips() {
@@ -224,11 +226,8 @@ function renderDetail() {
         ${!p.exists ? `
         <button class="btn primary" data-act="recover" title="The folder is gone. If you moved or renamed it, point AI Recall at where it is now: its sessions, memory and settings follow it.">Recover</button>
         <button class="btn danger" data-act="clean" title="Delete what the AI tools still keep about this folder: sessions, memory, settings, prompt history. Shows everything first; Undo puts it back.">Delete</button>` : `
-        ${state.pick
-          ? `<button class="btn primary" data-act="choose" data-session="${esc(latest(p)?.id ?? '')}" title="${latest(p) ? 'Close this page and resume the latest session in the terminal you started airecall from (Enter)' : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${latest(p) ? 'Resume here ↵' : 'Open here ↵'}</button>`
-          : `<button class="btn primary" data-act="copy-resume" ${p.resume ? '' : 'disabled'} title="cd into folder and resume a Claude session">Copy resume cmd</button>`}
-        <button class="btn" data-act="open" data-app="terminal" data-session="${esc(latest(p)?.id ?? '')}" title="${latest(p) ? `Open a new ${esc(termLabel())} window and resume the latest session there` : `Open a new ${esc(termLabel())} window here and start a new session`}">${latest(p) ? 'Resume in new window' : 'Start in new window'}</button>
-        <button class="btn" data-act="handoff" ${p.sessions.length ? '' : 'disabled'} title="Write a handoff summary and continue this work in another AI tool">Continue in…</button>
+        ${resumeButtons(p)}
+        ${continueMenu(p)}
         <div class="menu">
           <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false">Open ▾</button>
           <div class="menu-list right" role="menu" hidden>
@@ -240,9 +239,10 @@ function renderDetail() {
         <div class="menu">
           <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="Move or clean up this project" aria-label="More actions">⋯</button>
           <div class="menu-list right" role="menu" hidden>
-            ${state.pick && p.resume ? '<button class="menu-item" role="menuitem" data-act="copy-resume">Copy resume command</button>' : ''}
+            ${state.pick && projectResume(p) ? '<button class="menu-item" role="menuitem" data-act="copy-resume">Copy resume command</button>' : ''}
             <button class="menu-item" role="menuitem" data-act="move" title="Move this project to another folder: its Claude Code sessions and memory, and the folder itself if you want. Shows what will change first; Undo puts it back.">Move to…</button>
             <button class="menu-item" role="menuitem" data-act="clean" title="Delete sessions (all or some), agent folders in the project (.claude, .codex…) and what the AI tools keep about this folder in your home folder. Shows everything first; Undo puts it back.">Clean up…</button>
+            ${p.tools.length > 1 ? p.tools.map((t) => `<button class="menu-item" role="menuitem" data-act="clean" data-tool="${esc(t)}" title="Delete only ${esc(TOOL_LABEL[t] ?? t)}'s sessions and what it keeps about this folder in your home folder. The project folder and the other tools are left alone. Shows everything first; Undo puts it back."><span>Delete ${esc(TOOL_LABEL[t] ?? t)} data…</span></button>`).join('') : ''}
           </div>
         </div>`}
       </div>
@@ -330,6 +330,7 @@ function overviewPane(p) {
                 ? `<button class="btn ${i === 0 ? 'primary' : ''}" data-act="choose" data-session="${esc(s.id)}" title="Close this page and resume this session in the terminal you started airecall from">Resume here</button>`
                 : `<button class="btn" data-act="copy" data-text="${esc(s.resume)}" title="Copy the command that resumes this session">Copy</button>`}
               <button class="btn" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>
+              ${delBtn(s, '')}
             </div>
           </div>`).join('')}
         ${resumable.length > 8 ? `<div class="s-sub" style="padding:8px 14px">${resumable.length - 8} older — see the Sessions tab</div>` : ''}
@@ -368,10 +369,12 @@ function memCard(m) {
 function memoryPane(p) {
   if (!p.memory.length) return empty('No memory files for this project.', 'Claude Code stores them in ~/.claude/projects/<encoded-path>/memory/.');
   const groups = countBy(p.memory, (m) => m.type ?? 'other');
-  const order = ['index', 'project', 'feedback', 'user', 'reference', 'other'];
+  // known types first, then any other type a memory file names (none are hidden)
+  const known = ['index', 'project', 'feedback', 'user', 'reference'];
+  const order = [...known, ...Object.keys(groups).filter((t) => !known.includes(t) && t !== 'other').sort(), 'other'];
   return order
     .filter((t) => groups[t])
-    .map((t) => `<h3 class="section-title">${t} · ${groups[t]}</h3><div class="mem-grid">${p.memory.filter((m) => (m.type ?? 'other') === t).map(memCard).join('')}</div>`)
+    .map((t) => `<h3 class="section-title">${esc(t)} · ${groups[t]}</h3><div class="mem-grid">${p.memory.filter((m) => (m.type ?? 'other') === t).map(memCard).join('')}</div>`)
     .join('');
 }
 
@@ -403,7 +406,7 @@ function sessionsPane(p) {
                   ? state.pick
                     ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume here</button>`
                     : `<button class="btn small" data-act="copy" data-text="${esc(resumeCmd(p, s))}">Copy resume</button>`
-                  : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}</td>
+                  : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}${delBtn(s)}</td>
               </tr>`;
             })
             .join('')}
@@ -842,7 +845,6 @@ function resumeCmd(p, s) {
 }
 
 // ---------- stats view ----------
-const TOOL_NAMES = { claude: 'Claude Code', 'copilot-cli': 'Copilot CLI', 'vscode-copilot': 'VS Code Copilot', codex: 'Codex' };
 const tok = (u) => u.input + u.output + u.cacheRead + u.cacheWrite;
 const usd = (n) => (n >= 100 ? '$' + n.toFixed(0) : n >= 1 ? '$' + n.toFixed(2) : n > 0 ? '$' + n.toFixed(3) : '$0');
 /** Cost cell: "n/a" when the only usage ran on models with no known price (not a real $0). */
@@ -895,7 +897,7 @@ async function showStats(days = state.statsDays) {
         <h3 class="section-title">By tool</h3>
         <div class="card table-wrap"><table>
           <thead><tr><th>Tool</th><th class="num">Tokens</th><th class="num">Cost</th><th class="num">Sessions</th></tr></thead>
-          <tbody>${tools.map(([k, b]) => `<tr><td><span class="badge ${k}">${TOOL_NAMES[k] ?? esc(k)}</span></td><td class="num">${compact(tok(b.tokens))}</td><td class="num">${costCell(b)}</td><td class="num">${b.sessions}</td></tr>`).join('')}</tbody>
+          <tbody>${tools.map(([k, b]) => `<tr><td><span class="badge ${esc(k)}">${esc(TOOL_LABEL[k] ?? k)}</span></td><td class="num">${compact(tok(b.tokens))}</td><td class="num">${costCell(b)}</td><td class="num">${b.sessions}</td></tr>`).join('')}</tbody>
         </table></div>
       </div>
       <div>
@@ -977,6 +979,68 @@ function factsRow(p) {
 }
 /** Newest session that can be resumed from a terminal (server only sets `resume` for those). */
 function latest(p) { return p.sessions.find((s) => s.resume && !s.archived); }
+/** Delete one session: it goes to the recycle bin (Restore puts it back). Open sessions can't go. */
+function delBtn(s, size = 'small') {
+  if (!state.cleanable?.includes(s.tool)) return '';
+  return ` <button class="btn ${size} del-btn" data-act="del-session" data-tool="${esc(s.tool)}" data-session="${esc(s.id)}" ${s.running ? 'disabled title="Open in its tool: close it first"' : 'title="Move this session to the recycle bin. Restore puts it back; it is gone only when you delete it for good there."'} aria-label="Delete session">Delete</button>`;
+}
+/** The newest resumable session of each CLI in this project, newest first. */
+function latestPerTool(p) {
+  const seen = new Set();
+  return p.sessions.filter((s) => s.resume && !s.archived && !seen.has(s.tool) && seen.add(s.tool));
+}
+/** cd + resume the project's latest session, in the tool that made it; `claude --continue` only for a Claude Code project. */
+function projectResume(p) {
+  return p.sessions.find((s) => s.resume && !s.archived)?.resume ?? (p.tools.includes('claude') ? p.resume : undefined);
+}
+/** One row per CLI: which one to resume. `attrs` makes the row do the action (choose, open in a window, copy). */
+function toolRows(per, attrs) {
+  return per.map((s) => `<button class="menu-item" role="menuitem" ${attrs(s)} data-session="${esc(s.id)}" title="${esc(s.title ?? s.id)}">
+    <span class="mi-main"><span class="badge ${esc(s.tool)}">${esc(TOOL_LABEL[s.tool] ?? s.tool)}</span> <span class="mi-title">${esc(trunc(s.title ?? s.id, 42))}</span></span>
+    <span class="muted small">${esc(rel(s.end ?? s.start))}</span></button>`).join('');
+}
+/**
+ * Resume here (pick mode) or Copy resume cmd, and Resume in new window. With sessions from more than
+ * one CLI in the project, each becomes a menu that asks which one to resume.
+ */
+function resumeButtons(p) {
+  const per = latestPerTool(p);
+  const term = esc(termLabel());
+  const menu = (cls, label, title, rows) => `<div class="menu">
+          <button class="btn ${cls}" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="${title}">${label} ▾</button>
+          <div class="menu-list" role="menu" hidden><div class="menu-note muted small">Latest session of each tool:</div>${rows}</div>
+        </div>`;
+  let first;
+  if (per.length > 1)
+    first = state.pick
+      ? menu('primary', 'Resume here', 'Pick which tool to resume, in the terminal you started airecall from (Enter opens this)', toolRows(per, () => 'data-act="choose"'))
+      : menu('primary', 'Copy resume cmd', 'Pick which tool: copies cd + its resume command', toolRows(per, (s) => `data-act="copy" data-text="${esc(s.resume)}"`));
+  else
+    first = state.pick
+      ? `<button class="btn primary" data-act="choose" data-session="${esc(per[0]?.id ?? '')}" title="${per[0] ? `Close this page and resume the latest ${esc(TOOL_LABEL[per[0].tool] ?? per[0].tool)} session in the terminal you started airecall from (Enter)` : 'Close this page and open a shell in this folder, in the terminal you started airecall from (Enter)'}">${per[0] ? 'Resume here ↵' : 'Open here ↵'}</button>`
+      : `<button class="btn primary" data-act="copy-resume" ${projectResume(p) ? '' : 'disabled'} title="cd into folder and resume the latest ${esc(TOOL_LABEL[per[0]?.tool ?? 'claude'] ?? '')} session">Copy resume cmd</button>`;
+  const second = per.length > 1
+    ? menu('', 'Resume in new window', `Pick which tool to resume in a new ${term} window`, toolRows(per, () => 'data-act="open" data-app="terminal"'))
+    : `<button class="btn" data-act="open" data-app="terminal" data-session="${esc(per[0]?.id ?? '')}" title="${per[0] ? `Open a new ${term} window and resume the latest session there` : `Open a new ${term} window here and start a new session`}">${per[0] ? 'Resume in new window' : 'Start in new window'}</button>`;
+  return first + '\n        ' + second;
+}
+/** Continue in ▾: write the handoff file, then start the tool picked here (a new window; pick mode can also run it here). */
+function continueMenu(p) {
+  const from = p.sessions[0];
+  const { ready } = startTools();
+  const row = (t) => `<div class="menu-row">
+            <button class="menu-item" role="menuitem" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="window" title="Start ${esc(t.label)} in a new ${esc(termLabel())} window${t.canPrompt ? '' : '. Once it opens, type: read .airecall/HANDOFF.md'}"><span class="mi-main"><span class="badge ${esc(t.id)}">${esc(t.short)}</span> ${esc(t.label)}</span>${t.canPrompt ? '' : '<span class="muted small">type the prompt</span>'}</button>
+            ${state.pick ? `<button class="menu-item mi-here" role="menuitem" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="here" title="Run it in the terminal you started airecall from">here</button>` : ''}
+          </div>`;
+  return `<div class="menu">
+          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" ${p.sessions.length ? '' : 'disabled'} title="Write a handoff summary (.airecall/HANDOFF.md, git-ignored) and continue this work in another AI tool">Continue in ▾</button>
+          <div class="menu-list" role="menu" hidden>
+            <div class="menu-note muted small">Writes .airecall/HANDOFF.md${from ? ` from ${esc(TOOL_LABEL[from.tool] ?? from.tool)}’s latest session` : ''}, then starts:</div>
+            ${ready.map(row).join('') || '<div class="menu-note muted small">No AI coding CLI found on PATH.</div>'}
+            <button class="menu-item" role="menuitem" data-act="discover"><span class="muted">More tools…</span></button>
+          </div>
+        </div>`;
+}
 function stat(k, v, s = '') { return `<div class="stat" title="${esc(s ? `${k}: ${v} · ${s}` : `${k}: ${v}`)}"><div class="k">${k}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}</div>`; }
 function empty(msg, hint = '') { return `<div class="card" style="padding:28px;text-align:center"><div>${esc(msg)}</div>${hint ? `<div class="muted small" style="margin-top:6px">${esc(hint)}</div>` : ''}</div>`; }
 function countBy(arr, fn) { return arr.reduce((a, x) => ((a[fn(x)] = (a[fn(x)] ?? 0) + 1), a), {}); }
@@ -987,7 +1051,6 @@ function bytes(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toF
 function plain(m) { return String(m ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^\s*(?:[-*+]|\d+\.|#+)\s+/gm, '').replace(/[`*_]+/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim(); }
 function tail(s, n) { s = String(s ?? '').replace(/^… /, ''); return s.length > n ? '…' + s.slice(-(n - 1)).replace(/^\S*\s/, '') : s; }
 function trunc(s, n) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
-function shq(s) { return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`; }
 function rel(ms) {
   if (!ms) return '—';
   const d = (Date.now() - ms) / 1000;
@@ -1028,6 +1091,7 @@ $('#sort').addEventListener('change', (e) => {
 $('#stats-btn').addEventListener('click', () => showStats());
 $('#health-btn').addEventListener('click', () => showHealth());
 $('#skills-btn').addEventListener('click', () => showSkills());
+$('#bin-btn').addEventListener('click', () => showBin());
 $('#chips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip');
   if (!b) return;
@@ -1080,6 +1144,12 @@ $('#detail').addEventListener('click', async (e) => {
     case 'handoff':
       showHandoff(p, b.dataset.session || undefined);
       break;
+    case 'del-session':
+      deleteSession(p, b.dataset.tool, b.dataset.session, b);
+      break;
+    case 'ho-go':
+      launch({ action: 'handoff', id: p.id, sessionId: b.dataset.session || undefined, tool: b.dataset.tool, where: b.dataset.where }, TOOL_LABEL[b.dataset.tool] ?? b.dataset.tool);
+      break;
     case 'menu': {
       const list = b.nextElementSibling;
       const open = list.hidden;
@@ -1096,13 +1166,13 @@ $('#detail').addEventListener('click', async (e) => {
       showMove(p, true);
       break;
     case 'clean':
-      showClean(p);
+      showClean(p, b.dataset.tool || undefined);
       break;
     case 'choose':
       choose(p, b.dataset.session || undefined);
       break;
     case 'copy-resume':
-      if (p.resume) copy(p.resume);
+      if (projectResume(p)) copy(projectResume(p));
       break;
     case 'copy':
       copy(b.dataset.text);
@@ -1171,13 +1241,20 @@ $('#detail').addEventListener('click', async (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input') && !['Escape', 'ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
   if (e.target.matches('input, select') && e.key === 'Enter') return;
-  if (e.key === 'Enter' && state.pick && state.detail?.exists && e.target === document.body) { e.preventDefault(); choose(state.detail, latest(state.detail)?.id); }
+  if (e.key === 'Enter' && state.pick && state.detail?.exists && e.target === document.body) {
+    e.preventDefault();
+    // sessions from several CLIs: Enter asks which one (the Resume here menu) instead of guessing
+    if (latestPerTool(state.detail).length > 1) document.querySelector('#detail .actions [data-act="menu"]')?.click();
+    else choose(state.detail, latest(state.detail)?.id);
+  }
   else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
   else if (e.key === 'Escape') { $('#q').blur(); }
   else if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load(true);
   else if (e.key === 's' && !e.metaKey && !e.ctrlKey) showStats();
   else if (e.key === 'h' && !e.metaKey && !e.ctrlKey) showHealth();
   else if (e.key === 'k' && !e.metaKey && !e.ctrlKey) showSkills();
+  else if (e.key === 'b' && !e.metaKey && !e.ctrlKey) showBin();
+  else if (e.key === 'u' && !e.metaKey && !e.ctrlKey && state.lastBinned) cleanUndo(state.lastBinned); // cleared once it worked: u again retries
   else if (e.key === '?') showMore();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
@@ -1229,12 +1306,13 @@ function applyCatalog(tools) {
 
 // ---------- modal: Discover / New project / Continue in ----------
 function openModal(html) {
+  state.binOpen = false; // showBin sets it again after
   $('#modal .modal-card').innerHTML = html;
   $('#modal').hidden = false;
   const card = $('#modal .modal-card');
   (card.querySelector('input') ?? card.querySelector('button.primary') ?? card.querySelector('button'))?.focus();
 }
-function closeModal() { $('#modal').hidden = true; $('#modal .modal-card').innerHTML = ''; }
+function closeModal() { $('#modal').hidden = true; $('#modal .modal-card').innerHTML = ''; state.binOpen = false; }
 
 function showDiscover() {
   const tools = [...(state.tools ?? [])].sort((a, b) => (b.installed === true) - (a.installed === true) || b.reads - a.reads || a.label.localeCompare(b.label));
@@ -1430,14 +1508,14 @@ async function moveUndo(id, b) {
 }
 
 // ---------- Clean up / Delete: sessions, agent folders in the project, what the tools keep in your home folder ----------
-function showClean(p) {
-  state.clean = { id: p.id, name: p.name, exists: p.exists, plan: null };
+function showClean(p, tool) {
+  state.clean = { id: p.id, name: p.name, exists: p.exists, plan: null, tools: p.tools ?? [], tool };
   openModal(`
     <header class="modal-head"><h2 id="modal-title">${p.exists ? 'Clean up' : 'Delete'} ${esc(p.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
     <p class="muted small">${p.exists
       ? "Pick what to delete. The project's own files are not touched: only its AI sessions, its agent folders (.claude, .codex…) and what the tools keep about it in your home folder."
       : `<code>${esc(p.display ?? p.path)}</code> is gone. This removes what the AI tools still keep about it.`}
-      Everything goes to AI Recall's backup first, so Undo puts it back until you delete the backup.</p>
+      It goes to the <a href="#" data-act="bin">recycle bin</a> first: Restore puts it back until you delete it for good there.</p>
     <div id="cl-plan"><p class="muted small">Checking…</p></div>`);
   cleanPlan();
 }
@@ -1463,13 +1541,41 @@ function renderCleanPlan(pl, recent) {
     return `<h3 class="section-title">${title} <span class="muted">${xs.length}</span>${xs.length > 1 ? ` <button class="btn small" data-act="cl-all" data-group="${group}">All / none</button>` : ''}</h3>
       <div class="mv-sec">${xs.map(row).join('') || `<p class="muted small">${empty}</p>`}</div>`;
   };
+  // one tool only: its sessions and what it keeps in your home folder, never the project folder
+  const own = [...new Set(pl.items.filter((x) => x.tool && x.group !== 'project').map((x) => x.tool))];
+  const all = [...new Set([...own, ...state.clean.tools])];
+  const chooser = all.length > 1 ? `
+    <div class="cl-tools"><span class="muted small">Delete for:</span>
+      <button class="btn small" data-act="cl-tool" data-tool="" aria-pressed="true">Everything</button>
+      ${all.map((t) => `<button class="btn small" data-act="cl-tool" data-tool="${esc(t)}" aria-pressed="false" ${own.includes(t) ? '' : `disabled title="${esc(TOOL_LABEL[t] ?? t)} keeps its sessions in its own database: delete them in ${esc(TOOL_LABEL[t] ?? t)}"`}><span class="badge ${esc(t)}">${esc(TOOL_LABEL[t] ?? t)}</span> only</button>`).join('')}
+    </div><p id="cl-tool-note" class="muted small"></p>` : '';
   $('#cl-plan').innerHTML = `
+    ${chooser}
     ${sec('session', 'Sessions', 'No sessions AI Recall can delete.')}
     ${pl.exists ? sec('project', 'In the project folder', 'No agent folders or files in it.') : ''}
     ${sec('home', 'In your home folder', '')}
     <ul class="mv-notes small">${pl.notCleaned.map((x) => `<li class="muted">${esc(x)}</li>`).join('')}</ul>
     ${pl.items.length ? '<div class="modal-actions"><span id="cl-count" class="muted small"></span><button class="btn danger" data-act="cl-go">Delete</button></div>' : ''}
-    ${recent.length ? `<h3 class="section-title">Earlier clean ups</h3>${recent.map((c) => `<div class="mv-row"><span>${esc(new Date(c.at).toLocaleString())} <span class="muted small">(${esc(cleanWhat(c))})</span></span>${c.undone ? '<span class="muted small">undone</span>' : `<button class="btn small" data-act="cl-undo" data-id="${esc(c.id)}">Undo</button>`}</div>`).join('')}` : ''}`;
+    ${recent.length ? `<h3 class="section-title">In the recycle bin <button class="btn small" data-act="bin">Open the bin</button></h3>${recent.map((c) => `<div class="mv-row"><span>${esc(new Date(c.at).toLocaleString())} <span class="muted small">(${esc(cleanWhat(c))})</span></span>${c.undone ? '<span class="muted small">restored</span>' : `<button class="btn small" data-act="cl-undo" data-id="${esc(c.id)}">Restore</button>`}</div>`).join('')}` : ''}`;
+  cleanCount();
+  if (state.clean.tool) cleanForTool(state.clean.tool);
+}
+
+/** Tick only one tool's sessions and home-folder entries (none in the project folder); '' = the default picks. */
+function cleanForTool(tool) {
+  const pl = state.clean?.plan;
+  if (!pl) return;
+  const own = pl.items.some((x) => x.tool === tool && x.group !== 'project');
+  document.querySelectorAll('[data-act="cl-tool"]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tool === (own ? tool : ''))));
+  for (const box of document.querySelectorAll('.cl-i:not(:disabled)')) {
+    const item = pl.items.find((i) => i.key === box.value);
+    box.checked = tool ? own && box.dataset.group !== 'project' && box.dataset.tool === tool : !!item?.on;
+  }
+  const name = TOOL_LABEL[tool] ?? tool;
+  const note = $('#cl-tool-note');
+  if (note) note.textContent = !tool ? '' : own
+    ? `Only ${name}: its sessions here and what it keeps about this folder in your home folder. The project folder and the other tools are left alone.`
+    : `${name} keeps its sessions in its own database, so AI Recall can't delete them here: do it in ${name}. Nothing is ticked.`;
   cleanCount();
 }
 
@@ -1508,9 +1614,9 @@ async function cleanGo(b) {
   const d = await r.json();
   openModal(`
     <header class="modal-head"><h2 id="modal-title">${state.clean.exists ? 'Cleaned up' : 'Deleted'} ${esc(state.clean.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
-    <p>Deleted ${esc(cleanWhat(d))}.${d.projectId ? '' : ' Nothing is left of it, so it is gone from the list.'}</p>
-    <p class="muted small">It all sits in <code>${esc(d.backup)}</code> for now: Undo puts it back. Delete the backup to free the space for good.</p>
-    <div class="modal-actions"><button class="btn" data-act="cl-undo" data-id="${esc(d.id)}">Undo</button><button class="btn danger" data-act="cl-purge" data-id="${esc(d.id)}">Delete backup</button><button class="btn primary" data-act="close-modal">Done</button></div>`);
+    <p>Moved to the recycle bin: ${esc(cleanWhat(d))}.${d.projectId ? '' : ' Nothing is left of it, so it is gone from the list.'}</p>
+    <p class="muted small">Restore puts it back. <b>Delete for good</b> (here or in the <a href="#" data-act="bin">recycle bin</a>) frees the space${d.pending ? ` and has its tool delete ${d.pending} conversation${d.pending === 1 ? '' : 's'}` : ''}: that can't be undone.</p>
+    <div class="modal-actions"><button class="btn" data-act="cl-undo" data-id="${esc(d.id)}">Restore</button><button class="btn danger" data-act="cl-purge" data-id="${esc(d.id)}">Delete for good</button><button class="btn primary" data-act="close-modal">Done</button></div>`);
   await load(true);
   if (d.projectId) select(d.projectId);
   else cleared(state.clean.name);
@@ -1527,17 +1633,18 @@ function cleared(name) {
 }
 
 async function cleanUndo(id, b) {
-  if (b) { b.disabled = true; b.textContent = 'Undoing…'; }
+  if (b) { b.disabled = true; b.textContent = 'Restoring…'; }
   const r = await api('/api/clean/undo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null);
   if (!r?.ok) {
-    if (b) { b.disabled = false; b.textContent = 'Undo'; }
-    return toast(r ? `Could not undo: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+    if (b) { b.disabled = false; b.textContent = 'Restore'; }
+    return toast(r ? `Could not restore: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
   }
   const d = await r.json();
-  closeModal();
-  toast(d.skipped?.length ? `Put back, except: ${d.skipped.join('; ')}` : 'Undone: everything is back');
+  if (state.lastBinned === id) state.lastBinned = null;
+  if (state.binOpen) renderBin(); else closeModal();
+  toast(d.skipped?.length ? `Restored, except: ${d.skipped.join('; ')}` : 'Restored: everything is back');
   await load(true);
-  if (d.projectId) select(d.projectId);
+  if (d.projectId && !state.binOpen) select(d.projectId);
 }
 
 async function cleanPurge(id, b) {
@@ -1548,13 +1655,80 @@ async function cleanPurge(id, b) {
     return;
   }
   b.disabled = true;
+  b.textContent = 'Deleting…';
   const r = await api('/api/clean/purge', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null);
   if (!r?.ok) {
     b.disabled = false;
-    return toast(r ? `Backup not deleted: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+    b.dataset.armed = '';
+    b.textContent = 'Delete for good';
+    return toast(r ? `Not deleted: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
   }
-  closeModal();
-  toast('Backup deleted for good');
+  if (state.binOpen) renderBin(); else closeModal();
+  toast('Deleted for good');
+  load(true);
+}
+
+/** One session to the recycle bin, from its row. */
+async function deleteSession(p, tool, sid, b) {
+  b.disabled = true;
+  const r = await api('/api/clean', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, items: [`s:${tool}:${sid}`] }) }).catch(() => null);
+  if (!r?.ok) {
+    b.disabled = false;
+    return toast(r ? `Not deleted: ${(await errText(r)) || r.status}` : 'AI Recall is not running');
+  }
+  const d = await r.json();
+  state.lastBinned = d.id;
+  toast(`Moved to the recycle bin${d.pending ? '; its tool deletes it when you delete it for good' : ''}. u restores it · b opens the bin`);
+  await load(true);
+  if (d.projectId) select(d.projectId);
+  else cleared(p.name);
+}
+
+// ---------- Recycle bin: every clean up and deleted session, until you delete it for good ----------
+function showBin() {
+  openModal(`
+    <header class="modal-head"><h2 id="modal-title">Recycle bin</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <p class="muted small">What you delete in AI Recall waits here. <b>Restore</b> puts it back where it was. <b>Delete for good</b> removes it; conversations kept in a tool's own database (Antigravity CLI) are deleted by that tool then. Only that step can't be undone.</p>
+    <div id="bin-list"><p class="muted small">Loading…</p></div>`);
+  state.binOpen = true;
+  renderBin();
+}
+
+async function renderBin() {
+  const r = await api('/api/bin').catch(() => null);
+  const box = $('#bin-list');
+  if (!box) return;
+  if (!r?.ok) return (box.innerHTML = `<p class="bad-text small">${esc(r ? (await errText(r)) || r.status : 'AI Recall is not running')}</p>`);
+  const d = await r.json();
+  state.binAll = [...d.items.map((c) => c.id), ...(d.restored ?? [])];
+  box.innerHTML = d.items.length ? `
+    ${d.items.map((c) => `
+      <div class="mv-row bin-row">
+        <span><b>${esc(c.shown)}</b> <span class="muted small">${esc(new Date(c.at).toLocaleString())}</span>
+          <span class="s-sub">${esc(cleanWhat(c))}${c.pending ? ` · ${c.pending} conversation${c.pending === 1 ? '' : 's'} its tool deletes on Delete for good` : ''}</span>
+          <span class="s-sub">${esc(trunc((c.labels ?? []).join(' · '), 220))}</span></span>
+        <span class="bin-btns"><button class="btn small" data-act="cl-undo" data-id="${esc(c.id)}">Restore</button><button class="btn small danger" data-act="cl-purge" data-id="${esc(c.id)}">Delete for good</button></span>
+      </div>`).join('')}
+    <div class="modal-actions"><span class="muted small">${d.items.length} in the bin</span><button class="btn danger" data-act="bin-empty">Empty recycle bin</button></div>`
+    : `<p class="muted small">The recycle bin is empty.</p>${d.restored?.length ? '<div class="modal-actions"><button class="btn small" data-act="bin-empty">Clear restored backups</button></div>' : ''}`;
+}
+
+async function emptyBin(b) {
+  if (b.dataset.armed !== '1') {
+    b.dataset.armed = '1';
+    b.textContent = 'Click again: none of it can be undone';
+    return;
+  }
+  b.disabled = true;
+  b.textContent = 'Deleting…';
+  const failed = [];
+  for (const id of state.binAll ?? []) {
+    const r = await api('/api/clean/purge', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null);
+    if (!r?.ok) failed.push(r ? (await errText(r)) || String(r.status) : 'AI Recall is not running');
+  }
+  await renderBin();
+  toast(failed.length ? `Some stayed in the bin: ${failed[0]}` : 'Recycle bin emptied');
+  load(true);
 }
 
 // ---------- Summarize: an AI tool reads `airecall history` for a date range ----------
@@ -1684,6 +1858,7 @@ async function initPick() {
     const cfg = await (await api('/api/config')).json();
     state.pick = !!cfg.pick;
     state.platform = cfg.platform;
+    state.cleanable = Array.isArray(cfg.cleanable) ? cfg.cleanable : [];
     if (typeof cfg.version === 'string') {
       $('#ver').textContent = 'v' + cfg.version;
       document.title = `AI Recall v${cfg.version}`;
@@ -1775,6 +1950,13 @@ $('#modal').addEventListener('click', async (e) => {
       return movePlan();
     case 'cl-go':
       return cleanGo(b);
+    case 'cl-tool':
+      return cleanForTool(b.dataset.tool);
+    case 'bin':
+      e.preventDefault();
+      return showBin();
+    case 'bin-empty':
+      return emptyBin(b);
     case 'cl-undo':
       return cleanUndo(b.dataset.id, b);
     case 'cl-purge':

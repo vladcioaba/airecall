@@ -2,15 +2,15 @@
 // and what the tools keep about the folder in your home folder (~/.claude.json entry, prompt history, memory).
 // Nothing is deleted outright: everything goes to ~/.airecall/cleaned/<id>/ first, and Undo puts it back
 // until you delete that backup.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Project, Session } from './types.ts';
-import { HOME, encodeClaudePath, readJson, readText, tildify } from './util.ts';
-import { putEntries, summariesDir, takeEntries } from './store.ts';
+import { HOME, encodeClaudePath, readJson, readText, replaceFile, tempBeside, tildify, tomlTopLevel } from './util.ts';
+import { putEntries, summariesDir, takeEntries, withWriteLock, withWriteLockAsync } from './store.ts';
 import { validSessionId } from './resume.ts';
-import { TOOLS } from './tools.ts';
+import { TOOLS, onPath, windowsLine } from './tools.ts';
 import { LIVE_MS } from './move.ts';
 
 const CLEAN_ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
@@ -25,6 +25,7 @@ const R = {
   gemini: () => [path.join(process.env.GEMINI_CLI_HOME || HOME, '.gemini'), path.join(process.env.GEMINI_CLI_HOME || HOME, '.cache', '.gemini')],
   qwen: () => process.env.QWEN_HOME || path.join(HOME, '.qwen'),
   kimi: () => process.env.KIMI_CODE_HOME || path.join(HOME, '.kimi-code'),
+  agy: () => path.join(HOME, '.gemini', 'antigravity-cli'),
 };
 
 /** Agent folders and files a project can hold. Folders are ticked by default, files (usually part of the project) are not. */
@@ -66,7 +67,9 @@ type Op =
   | { kind: 'json-key'; file: string; keys: string[]; value: string }
   | { kind: 'json-list'; file: string; key: string; value: string }
   | { kind: 'toml'; file: string; header: string; block: string }
-  | { kind: 'store'; entries: Record<string, unknown> };
+  | { kind: 'store'; entries: Record<string, unknown> }
+  /** a conversation the tool itself deletes, when you delete for good: until then only hidden. `gone`: deleted then */
+  | { kind: 'pending'; tool: string; id: string; gone?: number };
 
 interface Manifest {
   version: 1;
@@ -90,6 +93,10 @@ export interface CleanRecord {
   home: number;
   bytes: number;
   backup: string;
+  /** conversations still waiting for their tool to delete them (Delete for good) */
+  pending: number;
+  /** what was cleaned, for the recycle bin list */
+  labels: string[];
 }
 
 const isDir = (p: string) => !!fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
@@ -148,7 +155,11 @@ function gitTracked(root: string, rel: string[]): Set<string> {
   const out = new Set<string>();
   if (!rel.length || !exists(path.join(root, '.git'))) return out;
   try {
-    const list = execFileSync('git', ['-C', root, 'ls-files', '-z', '--', ...rel], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 });
+    // the repo is untrusted: never let its config run a program (fsmonitor, hooks), take no locks
+    const list = execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', root, 'ls-files', '-z', '--', ...rel], {
+      encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
     for (const f of list.split('\0').filter(Boolean)) for (const r of rel) if (f === r || f.startsWith(r + '/')) out.add(r);
   } catch {
     /* not a repo, or git missing */
@@ -206,6 +217,46 @@ function sessionFiles(s: Session): { files: string[]; lines: { file: string; fie
 /** Tools whose sessions sit in a shared database or list that AI Recall does not edit. */
 const OWN_FILES = new Set(['claude', 'codex', 'copilot-cli', 'gemini', 'qwen', 'kimi']);
 
+/** Tools whose sessions AI Recall can put in the recycle bin (and delete for good). */
+export function cleanableTools(): string[] {
+  return [...OWN_FILES, ...Object.keys(BY_TOOL)];
+}
+
+/**
+ * Tools that keep a conversation in indexes only they can edit (Antigravity CLI: a SQLite index and a
+ * binary cache). Clean up puts their conversations in the recycle bin without touching them (AI Recall
+ * just stops listing them); "Delete for good" asks the tool itself to delete them, and that step can't
+ * be undone. `files`: the conversation's own files, to show and to check it is gone.
+ */
+const BY_TOOL: Record<string, { files: (id: string) => string[]; argv: (ids: string[]) => string[]; present: (ids: string[]) => Set<string> }> = {
+  antigravity: {
+    files: (id) => [path.join(R.agy(), 'conversations', `${id}.db`), path.join(R.agy(), 'brain', id), path.join(R.agy(), 'annotations', `${id}.pbtxt`)],
+    argv: (ids) => ['agy', 'conversations', 'clean', '--yes', ...ids],
+    // still known to agy: any of its files, or its row in conversation_summaries.db
+    present: (ids) => {
+      const root = R.agy();
+      const out = new Set(ids.filter((id) => BY_TOOL.antigravity!.files(id).some(exists)));
+      const db = path.join(root, 'conversation_summaries.db');
+      if (out.size < ids.length && fs.lstatSync(db, { throwIfNoEntry: false })?.isFile())
+        try {
+          const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+          const d = new DatabaseSync(db, { readOnly: true });
+          try {
+            if ((d.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'").get() as { n: number }).n) {
+              const q = d.prepare('SELECT 1 AS x FROM conversation_summaries WHERE conversation_id = ? LIMIT 1');
+              for (const id of ids) if (!out.has(id) && q.get(id)) out.add(id);
+            }
+          } finally {
+            d.close();
+          }
+        } catch {
+          /* locked or a schema we don't know: go by the files */
+        }
+      return out;
+    },
+  },
+};
+
 /** The Gemini CLI folder for a project: ~/.gemini/tmp/<slug>, found by its registry or .project_root marker. */
 function geminiDirs(p: string): { dir: string; registry: string; slug: string }[] {
   const out: { dir: string; registry: string; slug: string }[] = [];
@@ -225,10 +276,23 @@ function qwenDirsOf(p: Project): string[] {
   return [...new Set(p.sessions.filter((s) => s.tool === 'qwen' && s.file).map((s) => path.dirname(path.dirname(s.file!))))].filter((d) => inside(d, path.join(R.qwen(), 'projects')) && isDir(d));
 }
 
-/** `[projects."<path>"]` in Codex's config.toml: the header line as written, and the block under it. */
-function codexBlock(raw: string, p: string): { header: string; block: string } | undefined {
+/**
+ * `[projects."<path>"]` in Codex's config.toml: the header line as written, the block under it, and
+ * where that block starts and ends in `raw`. Lines inside multi-line strings and multi-line arrays are
+ * never taken for a table header, so a value that mentions one can't move the block's edges.
+ */
+export function codexBlock(raw: string, p: string): { header: string; block: string; start: number; end: number } | undefined {
   const lines = raw.split('\n');
+  const offsets: number[] = [];
+  let at = 0;
+  for (const l of lines) {
+    offsets.push(at);
+    at += l.length + 1;
+  }
+  const top = tomlTopLevel(lines);
+  const isHeader = (i: number) => top[i] && /^\s*\[/.test(lines[i]!);
   for (let i = 0; i < lines.length; i++) {
+    if (!isHeader(i)) continue;
     const m = /^\s*\[\s*projects\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\]\s*(?:#.*)?$/.exec(lines[i]!);
     if (!m) continue;
     let key: string;
@@ -239,8 +303,10 @@ function codexBlock(raw: string, p: string): { header: string; block: string } |
     }
     if (key !== p) continue;
     let j = i + 1;
-    while (j < lines.length && !/^\s*\[/.test(lines[j]!)) j++;
-    return { header: lines[i]!, block: lines.slice(i, j).join('\n') };
+    while (j < lines.length && !isHeader(j)) j++;
+    const start = offsets[i]!;
+    const end = j < lines.length ? offsets[j]! : raw.length;
+    return { header: lines[i]!, block: raw.slice(start, end).replace(/\n$/, ''), start, end };
   }
   return undefined;
 }
@@ -257,11 +323,12 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   const shared = new Map<string, number>();
   for (const s of p.sessions) {
     if (!validSessionId(s.id)) continue;
-    if (!OWN_FILES.has(s.tool) && !s.archived) {
+    const byTool = BY_TOOL[s.tool];
+    if (!OWN_FILES.has(s.tool) && !byTool && !s.archived) {
       shared.set(s.tool, (shared.get(s.tool) ?? 0) + 1);
       continue;
     }
-    const { files } = sessionFiles(s);
+    const files = byTool ? byTool.files(s.id).filter(exists) : sessionFiles(s).files;
     // the transcript itself, not its folders (those change whenever anything inside is touched)
     const mtime = s.file && !s.archived ? (fs.statSync(s.file, { throwIfNoEntry: false })?.mtimeMs ?? 0) : 0;
     const isLive = !!s.running || (!s.archived && now - mtime < LIVE_MS);
@@ -271,7 +338,9 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       group: 'session',
       tool: s.tool,
       label: s.title ?? s.id,
-      sub: s.archived || !files.length ? `${label(s.tool)} already deleted this transcript: removes AI Recall's record of it` : s.lastPrompt ?? s.firstPrompt,
+      sub: s.archived || !files.length ? `${label(s.tool)} already deleted this transcript: removes AI Recall's record of it`
+        : byTool ? `Stays in ${label(s.tool)} until you delete it for good in the recycle bin; then ${label(s.tool)} deletes it itself`
+        : s.lastPrompt ?? s.firstPrompt,
       shown: files.map(tildify),
       bytes: files.reduce((n, f) => n + size(f), 0),
       on: !isLive,
@@ -361,6 +430,14 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
     const others = projects.some((q) => q !== p && q.sessions.some((s) => s.tool === 'qwen' && s.file && qwenDirs.includes(path.dirname(path.dirname(s.file)))));
     items.push({ key: 'h:qwen', group: 'home', tool: 'qwen', needs: 'qwen', label: "Qwen Code's folder for this project", shown: qwenDirs.map(tildify), bytes: qwenDirs.reduce((n, d) => n + size(d), 0), on: !others && !live.has('qwen'), blocked: others ? 'Shared with another folder' : live.has('qwen') ? 'A Qwen Code session is open here' : undefined });
   }
+  const agyHistory = jsonLines(path.join(R.agy(), 'history.jsonl')).filter((x) => x.o?.workspace === root);
+  const agyLast = readJson<any>(path.join(R.agy(), 'cache', 'last_conversations.json'));
+  const agyPointer = !!agyLast && typeof agyLast === 'object' && Object.prototype.hasOwnProperty.call(agyLast, root);
+  if (agyHistory.length || agyPointer)
+    items.push({ key: 'h:agy-history', group: 'home', tool: 'antigravity', label: `${agyHistory.length} prompt${agyHistory.length === 1 ? '' : 's'} in Antigravity CLI's prompt history`, sub: "and which conversation `agy --continue` picks in this folder", shown: [tildify(path.join(R.agy(), 'history.jsonl')), ...(agyPointer ? [tildify(path.join(R.agy(), 'cache', 'last_conversations.json'))] : [])], bytes: agyHistory.reduce((n, x) => n + x.line.length + 1, 0), on: true });
+  const agySettings = path.join(R.agy(), 'settings.json');
+  if ((readJson<any>(agySettings)?.trustedWorkspaces ?? []).includes?.(root))
+    items.push({ key: 'h:agy-trust', group: 'home', tool: 'antigravity', label: 'Antigravity CLI trust for this folder', sub: tildify(agySettings), shown: [tildify(agySettings)], bytes: 0, on: true });
   const copilotCfg = path.join(R.copilot(), 'config.json');
   const cc = readJson<any>(copilotCfg);
   const trustKey = Array.isArray(cc?.trusted_folders) ? 'trusted_folders' : Array.isArray(cc?.trustedFolders) ? 'trustedFolders' : undefined;
@@ -389,16 +466,12 @@ function moveFile(a: string, b: string): void {
 }
 
 function writeManifest(dir: string, m: Manifest): void {
-  const f = path.join(dir, 'manifest.json');
-  fs.writeFileSync(f + '.tmp', JSON.stringify(m, null, 2), { mode: 0o600 });
-  fs.renameSync(f + '.tmp', f);
+  replaceFile(path.join(dir, 'manifest.json'), JSON.stringify(m, null, 2), 0o600, 'refuse');
 }
 
 /** Replace a file's text all at once, keeping its mode. */
 function replaceText(file: string, text: string): void {
-  const tmp = `${file}.airecall-${crypto.randomBytes(3).toString('hex')}`;
-  fs.writeFileSync(tmp, text, { mode: fs.statSync(file).mode & 0o777, flag: 'wx' });
-  fs.renameSync(tmp, file);
+  replaceFile(file, text);
 }
 
 /** Edit a JSON file in place, keeping its indent and trailing newline. `edit` returns false to leave it. */
@@ -416,8 +489,11 @@ function editJson(file: string, edit: (o: any) => boolean): boolean {
  * The tools keep appending to these files, so lines added while we work are carried over before the swap.
  * Returns the removed lines.
  */
-function dropLines(file: string, drop: (o: any) => boolean): string[] {
+function dropLines(link: string, drop: (o: any) => boolean): string[] {
+  // a link (dotfile managers) is kept: its target is what gets rewritten
+  const file = fs.lstatSync(link).isSymbolicLink() ? fs.realpathSync(link) : link;
   const fd = fs.openSync(file, 'r');
+  let tmp: string | undefined;
   try {
     let pos = 0;
     let carry = '';
@@ -446,25 +522,20 @@ function dropLines(file: string, drop: (o: any) => boolean): string[] {
     };
     take();
     if (!gone.length) return [];
-    const mode = fs.statSync(file).mode & 0o777;
-    const tmp = `${file}.airecall-${crypto.randomBytes(3).toString('hex')}`;
     for (let i = 0; ; i++) {
-      fs.writeFileSync(tmp, keep.join('\n') + (keep.length ? '\n' : '') + carry, { mode });
+      if (tmp) fs.rmSync(tmp, { force: true });
+      tmp = tempBeside(file, keep.join('\n') + (keep.length ? '\n' : '') + carry); // keeps the file's mode
       if (!take()) break; // nothing appended since: swap now
-      if (i >= 20) {
-        fs.rmSync(tmp, { force: true });
-        throw new Error(`${tildify(file)} keeps changing; try again in a moment`);
-      }
+      if (i >= 20) throw new Error(`${tildify(link)} keeps changing; try again in a moment`);
     }
     // same file still? (another program may have replaced it)
-    if (fs.statSync(file).ino !== fs.fstatSync(fd).ino) {
-      fs.rmSync(tmp, { force: true });
-      throw new Error(`${tildify(file)} was replaced while cleaning; try again`);
-    }
+    if (fs.statSync(file).ino !== fs.fstatSync(fd).ino) throw new Error(`${tildify(link)} was replaced while cleaning; try again`);
     fs.renameSync(tmp, file);
+    tmp = undefined;
     return gone;
   } finally {
     fs.closeSync(fd);
+    if (tmp) fs.rmSync(tmp, { force: true });
   }
 }
 
@@ -503,13 +574,20 @@ function restoreLines(file: string, lines: string[]): void {
   replaceText(file, out.join('\n') + '\n');
 }
 
-/** Clean up. Re-checks the plan first; on any failure, puts back what it did. */
 export function runClean(projects: Project[], p: Project, keys: string[]): CleanRecord {
+  return withWriteLock(`cleaning up ${tildify(p.path)}`, () => runCleanUnlocked(projects, p, keys));
+}
+
+/** Clean up. Re-checks the plan first; on any failure, puts back what it did. */
+function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): CleanRecord {
   const plan = planClean(projects, p);
   const byKey = new Map(plan.items.map((x) => [x.key, x]));
   const picked = [...new Set(keys)].map((k) => byKey.get(k));
   if (!picked.length) throw new Error('Nothing selected.');
   if (picked.some((x) => !x)) throw new Error('Some of those are already gone. Look again.');
+  // another window may have put one in the bin after this page's scan
+  const binned = binnedSessions();
+  if (keys.some((k) => k.startsWith('s:') && binned.has(k.slice(2)))) throw new Error('Some of those are already in the recycle bin (another AI Recall window?). Look again.');
   const items = picked as CleanItem[];
   const blocked = items.find((x) => x.blocked);
   if (blocked) throw new Error(`${blocked.label}: ${blocked.blocked}`);
@@ -552,6 +630,11 @@ export function runClean(projects: Project[], p: Project, keys: string[]): Clean
       const [, tool, sid] = it.key.split(':') as [string, string, string];
       const s = p.sessions.find((x) => x.tool === tool && x.id === sid);
       if (!s) continue;
+      if (BY_TOOL[tool]) {
+        done({ kind: 'pending', tool, id: sid }); // nothing touched: hidden until Delete for good
+        storeKeys.push(`${tool}:${sid}`);
+        continue;
+      }
       const { files, lines } = sessionFiles(s);
       for (const f of files) park(f);
       for (const l of lines) {
@@ -598,8 +681,9 @@ export function runClean(projects: Project[], p: Project, keys: string[]): Clean
           const raw = fs.readFileSync(file, 'utf8');
           const b = codexBlock(raw, p.path);
           if (!b) break;
-          const at = raw.indexOf(b.block);
-          replaceText(file, (raw.slice(0, at) + raw.slice(at + b.block.length)).replace(/\n{3,}/g, '\n\n'));
+          // only the seam is tidied: the rest of the file stays byte for byte
+          const before = raw.slice(0, b.start), after = raw.slice(b.end);
+          replaceText(file, after ? before.replace(/\n{3,}$/, '\n\n') + after : before.replace(/\n+$/, before.trim() ? '\n' : ''));
           done({ kind: 'toml', file, header: b.header, block: b.block });
           break;
         }
@@ -630,6 +714,27 @@ export function runClean(projects: Project[], p: Project, keys: string[]): Clean
         case 'h:qwen':
           for (const d of qwenDirsOf(p)) park(d);
           break;
+        case 'h:agy-history': {
+          lineFile(path.join(R.agy(), 'history.jsonl'), (o) => o?.workspace === p.path);
+          const file = path.join(R.agy(), 'cache', 'last_conversations.json');
+          let value = '';
+          if (exists(file) && editJson(file, (o) => {
+            if (!o || typeof o !== 'object' || !Object.prototype.hasOwnProperty.call(o, p.path)) return false;
+            value = JSON.stringify(o[p.path]);
+            delete o[p.path];
+            return true;
+          })) done({ kind: 'json-key', file, keys: [p.path], value });
+          break;
+        }
+        case 'h:agy-trust': {
+          const file = path.join(R.agy(), 'settings.json');
+          if (editJson(file, (o) => {
+            if (!Array.isArray(o?.trustedWorkspaces) || !o.trustedWorkspaces.includes(p.path)) return false;
+            o.trustedWorkspaces = o.trustedWorkspaces.filter((x: unknown) => x !== p.path);
+            return true;
+          })) done({ kind: 'json-list', file, key: 'trustedWorkspaces', value: p.path });
+          break;
+        }
         case 'h:copilot-trust': {
           const file = path.join(R.copilot(), 'config.json');
           let key = '';
@@ -654,7 +759,8 @@ export function runClean(projects: Project[], p: Project, keys: string[]): Clean
 
 function record(m: Manifest, dir: string): CleanRecord {
   const count = (g: string) => m.items.filter((x) => x.group === g).length;
-  return { id: m.id, path: m.path, shown: tildify(m.path), at: m.at, undone: m.undone, sessions: count('session'), project: count('project'), home: count('home'), bytes: m.bytes, backup: tildify(dir) };
+  const pending = m.ops.filter((o) => o.kind === 'pending' && !o.gone).length;
+  return { id: m.id, path: m.path, shown: tildify(m.path), at: m.at, undone: m.undone, sessions: count('session'), project: count('project'), home: count('home'), bytes: m.bytes, backup: tildify(dir), pending, labels: m.items.slice(0, 50).map((x) => x.label) };
 }
 
 /** Put things back, newest first. Something that is back already (or was recreated) is left as it is. */
@@ -702,6 +808,9 @@ function undoOps(m: Manifest): string[] {
         case 'store':
           putEntries(op.entries);
           break;
+        case 'pending': // never touched: it is listed again
+          if (op.gone) skipped.push(`${TOOLS[op.tool]?.label ?? op.tool} conversation ${op.id}: already deleted for good`);
+          break;
       }
     } catch (e) {
       skipped.push(`${op.kind}: ${(e as Error).message}`);
@@ -718,8 +827,12 @@ function load(id: string): { dir: string; m: Manifest } {
   return { dir, m };
 }
 
-/** Put a clean up back from its backup. */
 export function undoClean(id: string): { record: CleanRecord; skipped: string[] } {
+  return withWriteLock('restoring from the recycle bin', () => undoCleanUnlocked(id));
+}
+
+/** Put a clean up back from its backup. */
+function undoCleanUnlocked(id: string): { record: CleanRecord; skipped: string[] } {
   const { dir, m } = load(id);
   if (m.undone) throw new Error('That clean up was already undone.');
   const skipped = undoOps(m);
@@ -728,15 +841,96 @@ export function undoClean(id: string): { record: CleanRecord; skipped: string[] 
   return { record: record(m, dir), skipped };
 }
 
-/** Delete a clean up's backup for good. After this it cannot be undone. */
-export function purgeClean(id: string): CleanRecord {
+export function purgeClean(id: string): Promise<CleanRecord> {
+  // async: a tool's own delete command can take a while, and the server keeps answering meanwhile
+  return withWriteLockAsync('deleting from the recycle bin for good', () => purgeCleanUnlocked(id));
+}
+
+/**
+ * Delete a clean up for good: first the conversations their own tool deletes (Antigravity CLI:
+ * `agy conversations clean --yes <id>…`), then the backup. After this it cannot be undone. If the tool
+ * keeps one (it is open there), nothing else is deleted and the record stays in the recycle bin.
+ */
+async function purgeCleanUnlocked(id: string): Promise<CleanRecord> {
   const { dir, m } = load(id);
   const st = fs.lstatSync(dir);
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('unknown clean up');
+  if (!m.undone) {
+    const waiting = m.ops.filter((o): o is Extract<Op, { kind: 'pending' }> => o.kind === 'pending' && !o.gone);
+    for (const tool of new Set(waiting.map((o) => o.tool))) {
+      const spec = BY_TOOL[tool];
+      const mine = waiting.filter((o) => o.tool === tool && validSessionId(o.id) && /^[0-9a-f-]{8,64}$/i.test(o.id));
+      if (!spec || !mine.length) continue;
+      const name = TOOLS[tool]?.label ?? tool;
+      const ids = mine.map((o) => o.id);
+      const there = spec.present(ids);
+      if (there.size) {
+        const cmd = spec.argv([])[0]!;
+        if (!onPath(cmd)) throw new Error(`${name} has to delete its conversations itself, and ${cmd} is not on PATH here. Nothing was deleted.`);
+        const list = ids.filter((x) => there.has(x));
+        for (let i = 0; i < list.length; i += 50) await runTool(spec.argv(list.slice(i, i + 50))); // 50 ids stay under Windows' 8191-character command line
+      }
+      const left = there.size ? spec.present(ids) : there;
+      for (const o of mine) if (!left.has(o.id)) o.gone = Date.now();
+      writeManifest(dir, m);
+      const kept = mine.filter((o) => !o.gone).length;
+      if (kept) throw new Error(`${name} kept ${kept} conversation${kept === 1 ? '' : 's'}: ${kept === 1 ? 'it is' : 'they are'} probably open in ${name}. Close ${kept === 1 ? 'it' : 'them'} there and try again. Nothing else was deleted.`);
+    }
+  }
   const r = record(m, dir);
   fs.rmSync(dir, { recursive: true, force: true });
   return r;
 }
+
+/** Run a tool's own delete command: fixed words + validated ids, no shell (Windows: one checked cmd.exe line). */
+function runTool(argv: string[]): Promise<void> {
+  const opts = { cwd: HOME, timeout: 120_000, windowsHide: true, encoding: 'utf8' as const, maxBuffer: 4 * 1024 * 1024 };
+  return new Promise((resolve, reject) => {
+    const done = (err: Error | null, stdout: string, stderr: string) => {
+      if (!err) return resolve();
+      const said = String(stderr || stdout || err.message || '').trim().split('\n').slice(-2).join(' ').slice(0, 300);
+      reject(new Error(`${argv.slice(0, 3).join(' ')} failed${said ? `: ${said}` : ''}. Nothing else was deleted.`));
+    };
+    if (process.platform === 'win32') {
+      const line = windowsLine(argv);
+      if (!line) return reject(new Error('refusing that command'));
+      execFile('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...opts, windowsVerbatimArguments: true }, (e, o, x) => done(e, String(o), String(x)));
+    } else execFile(argv[0]!, argv.slice(1), opts, (e, o, x) => done(e, String(o), String(x)));
+  });
+}
+
+/**
+ * Sessions in the recycle bin (`tool:id`): every session of a clean up that wasn't restored, including
+ * conversations their tool hasn't deleted yet. The scan leaves them out and the index never takes them
+ * back, whatever another window's older scan saw.
+ */
+export function binnedSessions(): Set<string> {
+  const out = new Set<string>();
+  const root = summariesDir('cleaned');
+  if (!root) return out;
+  const ids = new Set(safeList(root).filter((x) => CLEAN_ID.test(x))); // all of them: a session stays hidden however full the bin gets
+  for (const k of binCache.keys()) if (!ids.has(k)) binCache.delete(k);
+  for (const id of ids) {
+    const file = path.join(root, id, 'manifest.json');
+    // every write swaps in a new file (replaceFile), so its inode changes even when the clock hasn't ticked
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    const stamp = st ? `${st.ino}:${st.size}:${st.mtimeMs}` : '';
+    let c = binCache.get(id);
+    if (!c || c.stamp !== stamp) {
+      // read once per change: this runs on every scan
+      const keys: string[] = [];
+      const m = readJson<Manifest>(file);
+      if (m && !m.undone && Array.isArray(m.ops)) {
+        for (const o of m.ops) if (o?.kind === 'pending' && typeof o.tool === 'string' && typeof o.id === 'string') keys.push(`${o.tool}:${o.id}`);
+        for (const it of Array.isArray(m.items) ? m.items : []) if (it?.group === 'session' && typeof it.key === 'string' && it.key.startsWith('s:')) keys.push(it.key.slice(2));
+      }
+      binCache.set(id, (c = { stamp, keys }));
+    }
+    for (const k of c.keys) out.add(k);
+  }
+  return out;
+}
+const binCache = new Map<string, { stamp: string; keys: string[] }>();
 
 /** Recent clean ups with their backups still there, newest first. */
 export function listCleans(limit = 20): CleanRecord[] {

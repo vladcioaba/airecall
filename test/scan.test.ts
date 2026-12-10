@@ -65,8 +65,19 @@ w('.copilot/session-state/c1/plan.md', '# Plan\n- step one\n');
 // --- Codex
 w('.codex/sessions/2026/11/02/rollout-1.jsonl', jsonl([
   { type: 'session_meta', timestamp: '2026-11-02T09:00:00Z', payload: { id: 'cx1', cwd: proj, git: { branch: 'main' } } },
+  { type: 'turn_context', timestamp: '2026-11-02T09:00:01Z', payload: { model: 'gpt-5-codex' } },
+  // Codex's own context, logged as user messages: not prompts
+  { type: 'response_item', timestamp: '2026-11-02T09:00:02Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>\n  <cwd>/x</cwd>\n</environment_context>' }] } },
+  { type: 'response_item', timestamp: '2026-11-02T09:00:03Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md instructions for /x\n\n<INSTRUCTIONS>codex rules</INSTRUCTIONS>' }] } },
   { type: 'response_item', timestamp: '2026-11-02T09:00:05Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'refactor the router' }] } },
   { type: 'response_item', timestamp: '2026-11-02T09:00:10Z', payload: { type: 'function_call', name: 'shell' } },
+  { type: 'response_item', timestamp: '2026-11-02T09:00:11Z', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c2', input: '*** Begin Patch' } },
+  { type: 'response_item', timestamp: '2026-11-02T09:00:12Z', payload: { type: 'custom_tool_call_output', call_id: 'c2', output: 'Exit code: 0\nOutput:\nDone' } },
+  // running totals: 1000 in (400 cached) / 50 out, then the same again (no change), then 1500 / 600 / 80
+  ...[[1000, 400, 50], [1000, 400, 50], [1500, 600, 80]].map(([i, c, o], k) => ({
+    type: 'event_msg', timestamp: `2026-11-02T09:00:2${k}Z`,
+    payload: { type: 'token_count', info: { total_token_usage: { input_tokens: i, cached_input_tokens: c, output_tokens: o, reasoning_output_tokens: 10, total_tokens: i + o } } },
+  })),
 ]));
 
 const { scanAll } = await import('../src/scan.ts');
@@ -122,6 +133,11 @@ test('copilot + codex sessions, plans, prompts newest first', async () => {
   const cx = p.sessions.find((s) => s.tool === 'codex')!;
   assert.equal(cx.id, 'cx1');
   assert.equal(cx.firstPrompt, 'refactor the router');
+  assert.equal(cx.userMessages, 1, 'environment and AGENTS.md text are not prompts');
+  assert.equal(cx.toolCalls, 2);
+  assert.equal(cx.topTools!.apply_patch, 1);
+  assert.deepEqual(cx.tokens, { input: 900, output: 80, cacheRead: 600, cacheWrite: 0 }, 'from the last running total, counted once');
+  assert.deepEqual(Object.values(cx.usageDaily!).map((d) => Object.keys(d)), [['gpt-5-codex']]);
   // one request history across tools, newest first: Codex (Nov 2) before Claude's history.jsonl (Nov 1)
   assert.deepEqual([p.prompts[0].tool, p.prompts[0].text], ['codex', 'refactor the router']);
   assert.ok(p.prompts.some((x) => x.tool === 'claude' && x.text === 'add rate limiting to the api'));

@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Project } from './types.ts';
-import { HOME, encodeClaudePath, readJson, readText, tildify } from './util.ts';
-import { setAlias, summariesDir } from './store.ts';
+import { HOME, encodeClaudePath, readJson, readText, replaceFile, tildify } from './util.ts';
+import { setAlias, summariesDir, withWriteLock } from './store.ts';
 import { validPath, validSessionId } from './resume.ts';
 import { TOOLS } from './tools.ts';
 
@@ -97,7 +97,8 @@ export function resolveTarget(raw: unknown): string | undefined {
   let s = typeof raw === 'string' ? raw.trim().replace(/^(["'])(.*)\1$/s, '$2').trim() : '';
   if (s === '~' || s.startsWith('~/') || s.startsWith('~\\')) s = path.join(HOME, s.slice(1));
   if (!validPath(s)) return undefined;
-  return path.resolve(s).replace(/[\\/]+$/, '') || path.sep;
+  const r = path.resolve(s); // already without a trailing separator, except a root (/, C:\) which must keep it
+  return r === path.parse(r).root ? r : r.replace(/[\\/]+$/, '');
 }
 
 /** What a move from `p.path` to `to` would do. Writes nothing. */
@@ -231,7 +232,7 @@ function moveFile(a: string, b: string): void {
     fs.renameSync(a, b);
   } catch (e: any) {
     if (e?.code !== 'EXDEV') throw e;
-    fs.cpSync(a, b, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
+    fs.cpSync(a, b, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
     fs.rmSync(a, { recursive: true });
   }
 }
@@ -250,13 +251,15 @@ export function rewriteCwd(text: string, from: string, to: string, subpaths: boo
 }
 
 function writeManifest(dir: string, m: Manifest): void {
-  const f = path.join(dir, 'manifest.json');
-  fs.writeFileSync(f + '.tmp', JSON.stringify(m, null, 2), { mode: 0o600 });
-  fs.renameSync(f + '.tmp', f);
+  replaceFile(path.join(dir, 'manifest.json'), JSON.stringify(m, null, 2), 0o600, 'refuse');
+}
+
+export function runMove(projects: Project[], p: Project, to: string, req: MoveRequest): MoveRecord {
+  return withWriteLock(`moving ${tildify(p.path)}`, () => runMoveUnlocked(projects, p, to, req));
 }
 
 /** Do the move. Re-checks everything first; on any failure, undoes what it did. */
-export function runMove(projects: Project[], p: Project, to: string, req: MoveRequest): MoveRecord {
+function runMoveUnlocked(projects: Project[], p: Project, to: string, req: MoveRequest): MoveRecord {
   const plan = planMove(projects, p, to);
   if (plan.problems.length) throw new Error(plan.problems[0]);
   const pick = new Set(req.sessions);
@@ -299,13 +302,19 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
       const file = p.sessions.find((x) => x.id === s.id && x.tool === 'claude')!.file!;
       const target = path.join(newDir, s.id + '.jsonl');
       const backup = path.join(dir, 'sessions', s.id + '.jsonl');
-      const tmp = path.join(newDir, `.${s.id}.jsonl.airecall-tmp`);
-      fs.writeFileSync(tmp, rewriteCwd(fs.readFileSync(file, 'utf8'), plan.from, to, whole), { mode: 0o600, flag: 'wx' });
-      moveFile(file, backup); // the original, unchanged
+      // a fresh name each run: a temp file left by a crash never blocks the next try
+      const tmp = path.join(newDir, `.${s.id}.jsonl.airecall-${crypto.randomBytes(6).toString('hex')}`);
       try {
-        fs.renameSync(tmp, target);
+        fs.writeFileSync(tmp, rewriteCwd(fs.readFileSync(file, 'utf8'), plan.from, to, whole), { mode: 0o600, flag: 'wx' });
+        moveFile(file, backup); // the original, unchanged
+        try {
+          fs.renameSync(tmp, target);
+        } catch (e) {
+          moveFile(backup, file);
+          throw e;
+        }
       } catch (e) {
-        moveFile(backup, file);
+        fs.rmSync(tmp, { force: true });
         throw e;
       }
       const st = fs.statSync(target);
@@ -336,7 +345,7 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
       const lines = memory.map((x) => x.pointer).filter((x): x is string => !!x);
       if (lines.length && backups[0]) {
         const keep = fs.readFileSync(indexes[0]!, 'utf8').split('\n').filter((l) => !memory.some((x) => l.includes(`](${x.name})`)));
-        fs.writeFileSync(indexes[0]!, keep.join('\n'));
+        replaceFile(indexes[0]!, keep.join('\n'), undefined, 'refuse');
         const st = fs.statSync(indexes[0]!);
         done({ kind: 'index', file: indexes[0]!, backup: backups[0], size: st.size, mtime: st.mtimeMs });
         // nothing left in the old memory folder: its empty index goes to the backup too
@@ -348,7 +357,7 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
       }
       if (lines.length) {
         const cur = backups[1] ? fs.readFileSync(indexes[1]!, 'utf8') : '';
-        fs.writeFileSync(indexes[1]!, (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + lines.join('\n') + '\n', { mode: 0o600 });
+        replaceFile(indexes[1]!, (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + lines.join('\n') + '\n', undefined, 'refuse');
         const st = fs.statSync(indexes[1]!);
         done({ kind: 'index', file: indexes[1]!, backup: backups[1], size: st.size, mtime: st.mtimeMs });
       }
@@ -366,9 +375,7 @@ export function runMove(projects: Project[], p: Project, to: string, req: MoveRe
         fs.copyFileSync(CLAUDE_JSON(), path.join(dir, 'claude.json'));
         cfg.projects[to] = structuredClone(cfg.projects[plan.from]);
         const indent = /^\{\n( +|\t)/.exec(raw)?.[1] ?? 2;
-        const tmp = CLAUDE_JSON() + '.airecall-tmp';
-        fs.writeFileSync(tmp, JSON.stringify(cfg, null, indent) + (raw.endsWith('\n') ? '\n' : ''), { mode: fs.statSync(CLAUDE_JSON()).mode & 0o777 });
-        fs.renameSync(tmp, CLAUDE_JSON());
+        replaceFile(CLAUDE_JSON(), JSON.stringify(cfg, null, indent) + (raw.endsWith('\n') ? '\n' : ''));
         done({ kind: 'claude-json', key: to, value: JSON.stringify(cfg.projects[to]) });
       }
       // what still names the old folder (prompt history, other tools, old sessions) is listed under the new one
@@ -452,9 +459,7 @@ function undoOps(dir: string, m: Manifest): string[] {
           }
           delete cfg.projects[op.key];
           const indent = /^\{\n( +|\t)/.exec(raw)?.[1] ?? 2;
-          const tmp = CLAUDE_JSON() + '.airecall-tmp';
-          fs.writeFileSync(tmp, JSON.stringify(cfg, null, indent) + (raw.endsWith('\n') ? '\n' : ''), { mode: fs.statSync(CLAUDE_JSON()).mode & 0o777 });
-          fs.renameSync(tmp, CLAUDE_JSON());
+          replaceFile(CLAUDE_JSON(), JSON.stringify(cfg, null, indent) + (raw.endsWith('\n') ? '\n' : ''));
           break;
         }
       }
@@ -465,8 +470,12 @@ function undoOps(dir: string, m: Manifest): string[] {
   return skipped;
 }
 
-/** Put a move back from its backup. */
 export function undoMove(id: string): { record: MoveRecord; skipped: string[] } {
+  return withWriteLock('undoing a move', () => undoMoveUnlocked(id));
+}
+
+/** Put a move back from its backup. */
+function undoMoveUnlocked(id: string): { record: MoveRecord; skipped: string[] } {
   if (!MOVE_ID.test(id)) throw new Error('unknown move');
   const dir = path.join(movedDir(), id);
   const m = readJson<Manifest>(path.join(dir, 'manifest.json'));

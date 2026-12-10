@@ -22,7 +22,8 @@ const inRange = (s: Session, r?: Range) => {
   return a !== undefined && b !== undefined && a <= r.toMs && b >= r.fromMs;
 };
 
-export async function* exportEvals(projects: Project[], r?: Range): AsyncGenerator<string> {
+/** `content`: include the first request and the final reply (otherwise they are left out, as the README promises). */
+export async function* exportEvals(projects: Project[], r?: Range, content = false): AsyncGenerator<string> {
   for (const p of projects)
     for (const s of p.sessions) {
       if (!inRange(s, r)) continue;
@@ -39,8 +40,8 @@ export async function* exportEvals(projects: Project[], r?: Range): AsyncGenerat
         start: s.start ? new Date(s.start).toISOString() : undefined,
         end: s.end ? new Date(s.end).toISOString() : undefined,
         models: s.models,
-        input: turns[0]?.prompt ?? s.firstPrompt,
-        output: [...turns].reverse().find((u) => u.reply)?.reply ?? s.lastReply,
+        input: content ? (turns[0]?.prompt ?? s.firstPrompt) : undefined,
+        output: content ? ([...turns].reverse().find((u) => u.reply)?.reply ?? s.lastReply) : undefined,
         requests: turns.length || s.userMessages,
         cost_usd: Number(bestCost(sessionCost(s)).toFixed(4)),
         tokens: usage.reduce((n, u) => n + totalTokens(u), 0),

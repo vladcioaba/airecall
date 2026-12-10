@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type { Contribution, MemoryFile, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
 import {
@@ -210,7 +211,7 @@ function apiError(content: unknown): string {
  */
 async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | undefined> {
   let cwd = '';
-  const fileId = file.split('/').pop()!.replace(/\.jsonl$/, '');
+  const fileId = path.basename(file, '.jsonl');
   if (!parent && !validSessionId(fileId)) return undefined; // ids become shell arguments later
   const s: Session = parent?.session ?? {
     tool: 'claude',

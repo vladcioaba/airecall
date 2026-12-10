@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type { Contribution, Session, Todo } from '../types.ts';
 import { validSessionId } from '../resume.ts';
 import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, parseFlatYaml, readText, readdir, redact, safeKey, stat, str, text, toMs, Activity, ToolTracker, Turns } from '../util.ts';
@@ -10,7 +11,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
   for (const id of readdir(ROOT)) {
     if (!validSessionId(id)) continue; // the folder name becomes a `copilot --resume <id>` argument
     const dir = join(ROOT, id);
-    const ws = parseFlatYaml(readText(join(dir, 'workspace.yaml'), 64 * 1024) ?? '');
+    const ws = parseFlatYaml(ownText(join(dir, 'workspace.yaml'), 64 * 1024) ?? '');
     const cwd = ws.git_root || ws.cwd;
     if (!cwd) continue;
 
@@ -112,7 +113,7 @@ export async function scanCopilotCli(): Promise<Contribution[]> {
     const contribution: Contribution = { path: cwd, tools: ['copilot-cli'], sessions: [s], prompts, promptCount: prompts.length };
 
     const planPath = join(dir, 'plan.md');
-    const plan = readText(planPath);
+    const plan = ownText(planPath);
     if (plan) contribution.plans = [{ tool: 'copilot-cli', path: planPath, content: clean(redact(plan)), mtime: stat(planPath)?.mtimeMs ?? 0 }];
 
     const todos = await readTodos(join(dir, 'session.db'));
@@ -146,4 +147,9 @@ async function readTodos(dbPath: string): Promise<Todo[]> {
   } catch {
     return [];
   }
+}
+
+/** A file's text, but not through a link (a planted plan.md -> ~/.ssh/... is not read). */
+function ownText(p: string, max?: number): string | undefined {
+  return fs.lstatSync(p, { throwIfNoEntry: false })?.isFile() ? readText(p, max) : undefined;
 }
