@@ -2,6 +2,7 @@
 // MEMORY.md lines, the ~/.claude.json entry and the folder itself; backed up first, undone from the backup.
 // HOME must be set before importing the scanner (util.ts reads os.homedir() at load).
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -156,4 +157,29 @@ test('target path: ~ expands, quotes from "Copy as path" go, relative paths are 
   assert.equal(mv.resolveTarget(`"${home}/y"`), path.join(home, 'y'));
   assert.equal(mv.resolveTarget('rel/path'), undefined);
   assert.equal(mv.resolveTarget(''), undefined);
+});
+
+test('CLI move --dry-run marks moving (■) vs staying (□) and rejects unknown or live selections', () => {
+  const cli = new URL('../bin/airecall.js', import.meta.url).pathname;
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [cli, ...args], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, AIRECALL_DATA: path.join(home, '.airecall'), NO_COLOR: '1' },
+      encoding: 'utf8',
+    });
+  old(s2);
+  const ok = run('move', work, app, '--sessions', '22222222-bbbb-4bbb-8bbb-222222222222', '--dry-run');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /■ session 22222222-bbbb-4bbb-8bbb-222222222222/);
+  assert.match(ok.stdout, /□ memory\s+other\.md/);
+  assert.match(ok.stdout, /■ moves, □ stays/);
+  assert.match(ok.stdout, /dry run: would move 1 sessions, 0 memory files/);
+
+  const badId = run('move', work, app, '--sessions', 'nope-id', '--dry-run');
+  assert.notEqual(badId.status, 0);
+  assert.match(badId.stderr, /unknown session: nope-id/);
+
+  fs.utimesSync(s2, new Date(), new Date());
+  const live = run('move', work, app, '--sessions', '22222222-bbbb-4bbb-8bbb-222222222222', '--dry-run');
+  assert.notEqual(live.status, 0);
+  assert.match(live.stderr, /close that session first/);
 });

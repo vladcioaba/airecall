@@ -55,9 +55,10 @@ register the adapter in `src/scan.ts` and set `"reads"` to `true` (or remove it)
 
 ## Release
 
-1. Bump the version in `package.json`, `server.json` (twice) and `plugin/.claude-plugin/plugin.json`.
-   `test/release.test.ts` fails if they disagree. (The plain npm name `airecall` is refused by npm as too similar to `ai-recall`.)
+1. Bump the version in `package.json`, `server.json` (twice), `plugin/.claude-plugin/plugin.json`
+   and `plugin/.antigravity-plugin/plugin.json`. `test/release.test.ts` fails if they disagree.
+   (The plain npm name `airecall` is refused by npm as too similar to `ai-recall`.)
 2. Add the release to `CHANGELOG.md`.
-3. `npm test`, commit, tag `vX.Y.Z`, push.
-4. `npm publish --ignore-scripts --auth-type=web`.
+3. `npm run typecheck && npm test` (plus `agy plugin validate --strict ./plugin` if `agy` is installed), commit, tag `vX.Y.Z`, push.
+4. `npm publish --auth-type=web` (if using `--ignore-scripts`, run step 3 immediately before so `dist/` is freshly built and typechecked).
 5. MCP Registry (after npm has the version): `mcp-publisher login github`, `mcp-publisher publish`.

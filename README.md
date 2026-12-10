@@ -254,24 +254,33 @@ Exposed tools (all marked `readOnlyHint: true`, local only, redacted; never dele
 `list_skills`, `get_session_trace`, `get_transcript` (a conversation as markdown, archived ones too).
 It is listed in the [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.vladcioaba/airecall) as `io.github.vladcioaba/airecall`.
 
+### Antigravity plugin (`agy` / Antigravity App)
+
+The three skills (`/airecall`, `/airecall-summary`, `/airecall-health`) and the read-only MCP server in one install:
+
+```bash
+agy plugin install https://github.com/vladcioaba/airecall/tree/main/plugin
+```
+
 ### Claude Code plugin
 
-The skill and the MCP server in one install (Claude Code 2.1.275 or later):
+The skills and the MCP server in one install (Claude Code 2.1.275 or later):
 
 ```
 /plugin install airecall --marketplace vladcioaba/airecall
 ```
 
 Or in two steps: `/plugin marketplace add vladcioaba/airecall`, then `/plugin install airecall@airecall`.
-Claude then knows when to look up your past work (`/airecall:airecall`), and gets the read-only MCP tools
-(started with `npx -y @walshard/airecall mcp`, so Node 22.13+ is needed).
+Claude then knows when to look up your past work (`/airecall:airecall`, `/airecall:airecall-summary`,
+`/airecall:airecall-health`), and gets the read-only MCP tools (started with `npx -y @walshard/airecall mcp`,
+so Node 22.13+ is needed).
 
-### Agent Skill (`plugin/skills/airecall/SKILL.md`)
+### Agent Skills (`plugin/skills/`)
 
-For other agents that load `SKILL.md` files (Codex, Copilot, Antigravity, OpenCode), copy
-[`plugin/skills/airecall/SKILL.md`](plugin/skills/airecall/SKILL.md) into `~/.agents/skills/airecall/`
-(or `~/.claude/skills/airecall/` without the plugin), so your agent knows when and how to query your past
-projects, transcripts and costs.
+For other agents that load `SKILL.md` files (Codex, Copilot, OpenCode), copy
+[`plugin/skills/`](plugin/skills/) (`airecall`, `airecall-summary`, `airecall-health`) into
+`~/.agents/skills/` (or `~/.claude/skills/` without the plugin), so your agent knows when and how to query
+your past projects, transcripts, summaries, costs and health.
 
 ## Agent observability
 
@@ -462,8 +471,8 @@ src/resume.ts          the single validated builder for resume commands / shell 
 src/server.ts          localhost API + static UI
 src/mcp.ts             read-only MCP server over stdio (JSON-RPC 2.0)
 src/archive.ts         the conversation archive: readable transcript.md + exact files, put back
-plugin/                Claude Code plugin (skill + MCP server); .claude-plugin/marketplace.json lists it
-plugin/skills/airecall/  Agent Skill (SKILL.md) for Claude Code, Codex, Copilot and other clients
+plugin/                Antigravity & Claude Code plugin (manifests, logo, MCP config + skills); .claude-plugin/marketplace.json lists it
+plugin/skills/         Agent Skills (airecall, airecall-summary, airecall-health) for Antigravity, Claude Code, Codex, Copilot and OpenCode
 test/                  node:test smoke + security regression tests on synthetic data
 ui/                    dashboard (vanilla JS, no CDN)
 ```

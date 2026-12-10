@@ -542,16 +542,26 @@ async function main(argv: string[]): Promise<void> {
       for (const x of plan.problems) w(red(`  ✗ ${x}`));
       w(`  folder: ${plan.folderNote}`);
       const whole = flags.has('--files') || plan.alreadyMoved;
-      const list = (v: string | undefined, all: string[]) => (v === undefined ? (whole ? all : []) : v === 'all' ? all : v.split(',').map((x) => x.trim()).filter(Boolean));
+      const list = (v: string | undefined, all: string[]) => (v === undefined ? (whole ? all : []) : v === 'all' ? all : [...new Set(v.split(',').map((x) => x.trim()).filter(Boolean))]);
       const sessions = list(opt('--sessions'), plan.sessions.filter((s) => !s.live).map((s) => s.id));
       const memory = list(opt('--memory'), plan.memory.filter((m) => !m.conflict).map((m) => m.name));
       // ■ moves, □ stays where it is
       const box = (on: boolean) => (on ? '■' : dim('□'));
       for (const s of plan.sessions) w(`  ${box(sessions.includes(s.id))} session ${s.id}  ${oneLine(s.title ?? '', 60)}${s.live ? red('  (open: close it first)') : ''}`);
       for (const m of plan.memory) w(`  ${box(memory.includes(m.name))} memory  ${m.name}${m.conflict ? red('  (the new folder has one by that name)') : ''}`);
+      if (plan.sessions.length || plan.memory.length) w(dim('  (■ moves, □ stays)'));
       for (const x of plan.notMoved) w(dim(`  · ${x}`));
       if (plan.problems.length) return process.exit(1);
-      if (!flags.has('--files') && !sessions.length && !memory.length) return fail('nothing to move: add --files, or pick --sessions and --memory (ids above, or "all")');
+      const unknownS = sessions.filter((id) => !plan.sessions.some((s) => s.id === id));
+      if (unknownS.length) return fail(`unknown session${unknownS.length === 1 ? '' : 's'}: ${unknownS.join(', ')}`);
+      const liveS = plan.sessions.find((s) => sessions.includes(s.id) && s.live);
+      if (liveS) return fail(`"${liveS.title ?? liveS.id}" is still open or was just used: close that session first.`);
+      const unknownM = memory.filter((name) => !plan.memory.some((m) => m.name === name));
+      if (unknownM.length) return fail(`unknown memory file${unknownM.length === 1 ? '' : 's'}: ${unknownM.join(', ')}`);
+      const clashM = plan.memory.find((m) => memory.includes(m.name) && m.conflict);
+      if (clashM) return fail(`the new folder already has a memory file named ${clashM.name}.`);
+      if (flags.has('--files') && !plan.canMoveFolder) return fail(plan.folderNote || 'the folder cannot move');
+      if (!flags.has('--files') && !plan.alreadyMoved && !sessions.length && !memory.length) return fail('nothing to move: add --files, or pick --sessions and --memory (ids above, or "all")');
       if (flags.has('--dry-run')) return void w(dim(`\ndry run: would move ${[flags.has('--files') && 'the folder', `${sessions.length} sessions`, `${memory.length} memory files`].filter(Boolean).join(', ')}`));
       try {
         const r = mv.runMove(scan.projects, p, to, { sessions, memory, folder: flags.has('--files') });

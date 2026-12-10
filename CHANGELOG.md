@@ -3,6 +3,14 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.28 (2026-12-10)
+
+- `airecall move … --dry-run` refuses what the real move refuses (unknown ids or memory files, a
+  session still open, a memory file the new folder already has) and explains ■ moves / □ stays.
+- Plugin: two more skills, `airecall-summary` (work summaries, timesheets) and `airecall-health`
+  (costs, failures, skills); an Antigravity CLI plugin manifest next to the Claude Code one.
+- Release steps run the type check; `package-lock.json` names the `airecall` command and Node 22.13.
+
 ## 0.1.27 (2026-12-10)
 
 - **Delete a memory note on its own**: a **Delete** button on each Claude Code memory note (Memory tab),
