@@ -2,7 +2,7 @@
   "mcpServers": {
     "mcp": {
       "command": "npx",
-      "args": ["-y", "@walshard/airecall@0.1.29", "mcp"]
+      "args": ["-y", "@walshard/airecall@0.1.30", "mcp"]
     }
   }
 }

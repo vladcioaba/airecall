@@ -3,6 +3,16 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.30 (2026-12-10)
+
+- **Windows Delete fix:** close `history.jsonl` before swapping in the rewritten file (Windows refuses
+  renaming over an open handle), skip POSIX `fchmod`/`chmod` on Windows, retry brief Windows lock errors
+  on renames and recycle-bin cleanup, and match paths case-insensitively on Windows.
+- Longer error toasts so `"Nothing deleted: …"` messages stay readable.
+- Plugin manifests and marketplace catalogs for GitHub Copilot CLI (`.github/plugin/marketplace.json`)
+  and OpenAI Codex (`.agents/plugins/marketplace.json`, `plugin/.codex-plugin/plugin.json`), with the
+  bundled MCP launcher pinned to the release version.
+
 ## 0.1.29 (2026-12-10)
 
 - Plugin: one skill, `airecall` (`/airecall:airecall` in Claude Code), instead of three. Type what you

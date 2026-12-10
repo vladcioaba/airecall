@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "AI Recall: one local overview of all your AI coding sessions.",
-    "version": "0.1.29"
+    "version": "0.1.30"
   },
   "plugins": [
     {
       "name": "airecall",
       "description": "Local, read-only overview of all your AI coding sessions: find projects, search history, read transcripts, summarize work, and audit costs & health.",
-      "version": "0.1.29",
+      "version": "0.1.30",
       "source": "./plugin"
     }
   ]
