@@ -398,7 +398,11 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           throw refused(e);
         }
         const after = await getScan(true);
-        return json(res, { ...r, projectId: after.projects.find((x) => x.path === r.path)?.id });
+        const q = after.projects.find((x) => x.path === r.path);
+        // still listed: say what keeps it there, so it doesn't look like the refresh failed
+        const left = q ? planClean(after.projects, q) : undefined;
+        const still = left ? [...left.items.map((i) => (i.group === 'session' ? `session "${i.label}"` : i.label) + (i.blocked ? ` (${i.blocked})` : '')), ...left.notCleaned.filter((x) => !/^Nothing (else|left)/.test(x))] : [];
+        return json(res, { ...r, projectId: q?.id, still });
       }
       case 'POST /api/clean/undo': {
         const body = await readJsonBody(req);

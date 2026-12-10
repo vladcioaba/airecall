@@ -12,6 +12,7 @@ import { putEntries, summariesDir, takeEntries, withWriteLock, withWriteLockAsyn
 import { validSessionId } from './resume.ts';
 import { TOOLS, onPath, windowsLine } from './tools.ts';
 import { LIVE_MS } from './move.ts';
+import { ofProject } from './paths.ts';
 
 const CLEAN_ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
 
@@ -260,12 +261,13 @@ const BY_TOOL: Record<string, { files: (id: string) => string[]; argv: (ids: str
 /** The Gemini CLI folder for a project: ~/.gemini/tmp/<slug>, found by its registry or .project_root marker. */
 function geminiDirs(p: string): { dir: string; registry: string; slug: string }[] {
   const out: { dir: string; registry: string; slug: string }[] = [];
+  const mine = ofProject(p);
   for (const root of R.gemini()) {
     const registry = path.join(root, 'projects.json');
     const reg = readJson<any>(registry)?.projects;
     const slugs = new Set<string>();
-    if (reg && typeof reg[p] === 'string') slugs.add(reg[p]);
-    for (const slug of safeList(path.join(root, 'tmp'))) if (readText(path.join(root, 'tmp', slug, '.project_root'))?.trim() === p) slugs.add(slug);
+    if (reg && typeof reg === 'object') for (const k of Object.keys(reg)) if (mine(k) && typeof reg[k] === 'string') slugs.add(reg[k]);
+    for (const slug of safeList(path.join(root, 'tmp'))) if (mine(readText(path.join(root, 'tmp', slug, '.project_root'))?.trim())) slugs.add(slug);
     for (const slug of slugs) if (/^[a-z0-9-]{1,120}$/.test(slug) && isDir(path.join(root, 'tmp', slug))) out.push({ dir: path.join(root, 'tmp', slug), registry, slug });
   }
   return out;
@@ -281,7 +283,7 @@ function qwenDirsOf(p: Project): string[] {
  * where that block starts and ends in `raw`. Lines inside multi-line strings and multi-line arrays are
  * never taken for a table header, so a value that mentions one can't move the block's edges.
  */
-export function codexBlock(raw: string, p: string): { header: string; block: string; start: number; end: number } | undefined {
+export function codexBlock(raw: string, p: string | ((key: string) => boolean)): { header: string; block: string; start: number; end: number } | undefined {
   const lines = raw.split('\n');
   const offsets: number[] = [];
   let at = 0;
@@ -301,7 +303,7 @@ export function codexBlock(raw: string, p: string): { header: string; block: str
     } catch {
       continue;
     }
-    if (key !== p) continue;
+    if (typeof p === 'string' ? key !== p : !p(key)) continue;
     let j = i + 1;
     while (j < lines.length && !isHeader(j)) j++;
     const start = offsets[i]!;
@@ -353,6 +355,7 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
 
   // 2) agent folders and files inside the project
   const root = p.path;
+  const mine = ofProject(root); // every spelling of this folder that the scan lists here (D:/x, d:\x, x/, a link)
   const homeRoots = homeToolRoots();
   const rootReal = realOr(root);
   if (isDir(root) && root !== HOME && !inside(HOME, root) && root !== path.parse(root).root) {
@@ -403,16 +406,17 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   } catch {
     cfg = undefined;
   }
-  if (cfg?.projects && Object.prototype.hasOwnProperty.call(cfg.projects, root)) {
-    items.push({ key: 'h:claude-json', group: 'home', tool: 'claude', label: 'Claude Code settings for this folder', sub: 'its entry in ~/.claude.json: trust, allowed tools, MCP servers, last cost', shown: ['~/.claude.json'], bytes: JSON.stringify(cfg.projects[root]).length, on: true });
+  const cfgKeys = cfg?.projects && typeof cfg.projects === 'object' ? Object.keys(cfg.projects).filter(mine) : [];
+  if (cfgKeys.length) {
+    items.push({ key: 'h:claude-json', group: 'home', tool: 'claude', label: 'Claude Code settings for this folder', sub: 'its entry in ~/.claude.json: trust, allowed tools, MCP servers, last cost', shown: ['~/.claude.json'], bytes: cfgKeys.reduce((n, k) => n + (JSON.stringify(cfg.projects[k]) ?? '').length, 0), on: true });
   }
   const hist = path.join(R.claude(), 'history.jsonl');
-  const prompts = jsonLines(hist).filter((x) => x.o?.project === root);
+  const prompts = jsonLines(hist).filter((x) => mine(x.o?.project));
   if (prompts.length) {
     items.push({ key: 'h:claude-history', group: 'home', tool: 'claude', label: `${prompts.length} prompt${prompts.length === 1 ? '' : 's'} in Claude Code's prompt history`, sub: 'the ↑ list Claude Code shows in this folder (~/.claude/history.jsonl)', shown: ['~/.claude/history.jsonl'], bytes: prompts.reduce((n, x) => n + x.line.length + 1, 0), on: true });
   }
   const toml = path.join(R.codex(), 'config.toml');
-  const block = codexBlock(readText(toml) ?? '', root);
+  const block = codexBlock(readText(toml) ?? '', mine);
   if (block) items.push({ key: 'h:codex-config', group: 'home', tool: 'codex', label: 'Codex settings for this folder', sub: `its [projects] entry in ${tildify(toml)} (trust level)`, shown: [tildify(toml)], bytes: block.block.length, on: true });
   const gem = geminiDirs(root);
   if (gem.length) {
@@ -420,7 +424,8 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   }
   for (const root2 of R.gemini()) {
     const tf = path.join(root2, 'trustedFolders.json');
-    if (readJson<any>(tf)?.[root] !== undefined) {
+    const trusted = readJson<any>(tf);
+    if (trusted && typeof trusted === 'object' && Object.keys(trusted).some(mine)) {
       items.push({ key: 'h:gemini-trust', group: 'home', tool: 'gemini', label: 'Gemini CLI trust for this folder', sub: tildify(tf), shown: [tildify(tf)], bytes: 0, on: true });
       break;
     }
@@ -430,18 +435,19 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
     const others = projects.some((q) => q !== p && q.sessions.some((s) => s.tool === 'qwen' && s.file && qwenDirs.includes(path.dirname(path.dirname(s.file)))));
     items.push({ key: 'h:qwen', group: 'home', tool: 'qwen', needs: 'qwen', label: "Qwen Code's folder for this project", shown: qwenDirs.map(tildify), bytes: qwenDirs.reduce((n, d) => n + size(d), 0), on: !others && !live.has('qwen'), blocked: others ? 'Shared with another folder' : live.has('qwen') ? 'A Qwen Code session is open here' : undefined });
   }
-  const agyHistory = jsonLines(path.join(R.agy(), 'history.jsonl')).filter((x) => x.o?.workspace === root);
+  const agyHistory = jsonLines(path.join(R.agy(), 'history.jsonl')).filter((x) => mine(x.o?.workspace));
   const agyLast = readJson<any>(path.join(R.agy(), 'cache', 'last_conversations.json'));
-  const agyPointer = !!agyLast && typeof agyLast === 'object' && Object.prototype.hasOwnProperty.call(agyLast, root);
+  const agyPointer = !!agyLast && typeof agyLast === 'object' && Object.keys(agyLast).some(mine);
   if (agyHistory.length || agyPointer)
     items.push({ key: 'h:agy-history', group: 'home', tool: 'antigravity', label: `${agyHistory.length} prompt${agyHistory.length === 1 ? '' : 's'} in Antigravity CLI's prompt history`, sub: "and which conversation `agy --continue` picks in this folder", shown: [tildify(path.join(R.agy(), 'history.jsonl')), ...(agyPointer ? [tildify(path.join(R.agy(), 'cache', 'last_conversations.json'))] : [])], bytes: agyHistory.reduce((n, x) => n + x.line.length + 1, 0), on: true });
   const agySettings = path.join(R.agy(), 'settings.json');
-  if ((readJson<any>(agySettings)?.trustedWorkspaces ?? []).includes?.(root))
+  const agyTrusted = readJson<any>(agySettings)?.trustedWorkspaces;
+  if (Array.isArray(agyTrusted) && agyTrusted.some(mine))
     items.push({ key: 'h:agy-trust', group: 'home', tool: 'antigravity', label: 'Antigravity CLI trust for this folder', sub: tildify(agySettings), shown: [tildify(agySettings)], bytes: 0, on: true });
   const copilotCfg = path.join(R.copilot(), 'config.json');
   const cc = readJson<any>(copilotCfg);
   const trustKey = Array.isArray(cc?.trusted_folders) ? 'trusted_folders' : Array.isArray(cc?.trustedFolders) ? 'trustedFolders' : undefined;
-  if (trustKey && cc[trustKey].includes(root)) items.push({ key: 'h:copilot-trust', group: 'home', tool: 'copilot-cli', label: 'Copilot CLI trust for this folder', sub: tildify(copilotCfg), shown: [tildify(copilotCfg)], bytes: 0, on: true });
+  if (trustKey && cc[trustKey].some(mine)) items.push({ key: 'h:copilot-trust', group: 'home', tool: 'copilot-cli', label: 'Copilot CLI trust for this folder', sub: tildify(copilotCfg), shown: [tildify(copilotCfg)], bytes: 0, on: true });
 
   if (!items.length && !notCleaned.length) notCleaned.push('Nothing left to clean here.');
   if (isDir(root)) notCleaned.push('Nothing else in the project folder is touched.');
@@ -621,6 +627,35 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
     fs.writeFileSync(backup, gone.join('\n') + '\n', { mode: 0o600 });
     done({ kind: 'lines', file, backup, count: gone.length });
   };
+  // the same folder can be written several ways (D:/x and D:\x, a trailing slash, a link): take every one the scan lists here
+  const mine = ofProject(p.path);
+  /** Every key of the object at `at` in a JSON file that names this folder. */
+  const dropKeys = (file: string, at: string[]) => {
+    const gone: [string, string][] = [];
+    if (exists(file) && editJson(file, (o) => {
+      let t = o;
+      for (const k of at) t = t && typeof t === 'object' ? t[k] : undefined;
+      if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
+      for (const k of Object.keys(t).filter(mine)) {
+        gone.push([k, JSON.stringify(t[k]) ?? 'null']);
+        delete t[k];
+      }
+      return gone.length > 0;
+    })) for (const [k, value] of gone) done({ kind: 'json-key', file, keys: [...at, k], value });
+  };
+  /** Every entry naming this folder in a list (trusted folders) of a JSON file. */
+  const dropListed = (file: string, listKey: (o: any) => string) => {
+    let key = '';
+    const gone: string[] = [];
+    if (exists(file) && editJson(file, (o) => {
+      key = o && typeof o === 'object' ? listKey(o) : '';
+      if (!key || !Array.isArray(o[key])) return false;
+      gone.push(...o[key].filter(mine));
+      if (!gone.length) return false;
+      o[key] = o[key].filter((x: unknown) => !mine(x));
+      return true;
+    })) for (const value of gone) done({ kind: 'json-list', file, key, value });
+  };
 
   try {
     // sessions: their files, their lines in shared logs, AI Recall's record
@@ -663,89 +698,51 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[]): Clea
         case 'h:claude-folder':
           park(path.join(R.claudeProjects(), encodeClaudePath(p.path)));
           break;
-        case 'h:claude-json': {
-          let value = '';
-          if (editJson(R.claudeJson(), (o) => {
-            if (!o?.projects || !Object.prototype.hasOwnProperty.call(o.projects, p.path)) return false;
-            value = JSON.stringify(o.projects[p.path]);
-            delete o.projects[p.path];
-            return true;
-          })) done({ kind: 'json-key', file: R.claudeJson(), keys: ['projects', p.path], value });
+        case 'h:claude-json':
+          dropKeys(R.claudeJson(), ['projects']);
           break;
-        }
         case 'h:claude-history':
-          lineFile(path.join(R.claude(), 'history.jsonl'), (o) => o?.project === p.path);
+          lineFile(path.join(R.claude(), 'history.jsonl'), (o) => mine(o?.project));
           break;
         case 'h:codex-config': {
           const file = path.join(R.codex(), 'config.toml');
-          const raw = fs.readFileSync(file, 'utf8');
-          const b = codexBlock(raw, p.path);
-          if (!b) break;
-          // only the seam is tidied: the rest of the file stays byte for byte
-          const before = raw.slice(0, b.start), after = raw.slice(b.end);
-          replaceText(file, after ? before.replace(/\n{3,}$/, '\n\n') + after : before.replace(/\n+$/, before.trim() ? '\n' : ''));
-          done({ kind: 'toml', file, header: b.header, block: b.block });
+          for (let guard = 0; guard < 50; guard++) {
+            const raw = fs.readFileSync(file, 'utf8');
+            const b = codexBlock(raw, mine);
+            if (!b) break;
+            // only the seam is tidied: the rest of the file stays byte for byte
+            const before = raw.slice(0, b.start), after = raw.slice(b.end);
+            replaceText(file, after ? before.replace(/\n{3,}$/, '\n\n') + after : before.replace(/\n+$/, before.trim() ? '\n' : ''));
+            done({ kind: 'toml', file, header: b.header, block: b.block });
+          }
           break;
         }
-        case 'h:gemini':
+        case 'h:gemini': {
+          const registries = new Set<string>();
           for (const g of geminiDirs(p.path)) {
             park(g.dir);
-            let value = '';
-            if (exists(g.registry) && editJson(g.registry, (o) => {
-              if (o?.projects?.[p.path] === undefined) return false;
-              value = JSON.stringify(o.projects[p.path]);
-              delete o.projects[p.path];
-              return true;
-            })) done({ kind: 'json-key', file: g.registry, keys: ['projects', p.path], value });
+            registries.add(g.registry);
           }
+          for (const r of registries) dropKeys(r, ['projects']);
           break;
+        }
         case 'h:gemini-trust':
-          for (const root of R.gemini()) {
-            const tf = path.join(root, 'trustedFolders.json');
-            let value = '';
-            if (exists(tf) && editJson(tf, (o) => {
-              if (o?.[p.path] === undefined) return false;
-              value = JSON.stringify(o[p.path]);
-              delete o[p.path];
-              return true;
-            })) done({ kind: 'json-key', file: tf, keys: [p.path], value });
-          }
+          for (const root of R.gemini()) dropKeys(path.join(root, 'trustedFolders.json'), []);
           break;
         case 'h:qwen':
           for (const d of qwenDirsOf(p)) park(d);
           break;
         case 'h:agy-history': {
-          lineFile(path.join(R.agy(), 'history.jsonl'), (o) => o?.workspace === p.path);
-          const file = path.join(R.agy(), 'cache', 'last_conversations.json');
-          let value = '';
-          if (exists(file) && editJson(file, (o) => {
-            if (!o || typeof o !== 'object' || !Object.prototype.hasOwnProperty.call(o, p.path)) return false;
-            value = JSON.stringify(o[p.path]);
-            delete o[p.path];
-            return true;
-          })) done({ kind: 'json-key', file, keys: [p.path], value });
+          lineFile(path.join(R.agy(), 'history.jsonl'), (o) => mine(o?.workspace));
+          dropKeys(path.join(R.agy(), 'cache', 'last_conversations.json'), []);
           break;
         }
-        case 'h:agy-trust': {
-          const file = path.join(R.agy(), 'settings.json');
-          if (editJson(file, (o) => {
-            if (!Array.isArray(o?.trustedWorkspaces) || !o.trustedWorkspaces.includes(p.path)) return false;
-            o.trustedWorkspaces = o.trustedWorkspaces.filter((x: unknown) => x !== p.path);
-            return true;
-          })) done({ kind: 'json-list', file, key: 'trustedWorkspaces', value: p.path });
+        case 'h:agy-trust':
+          dropListed(path.join(R.agy(), 'settings.json'), () => 'trustedWorkspaces');
           break;
-        }
-        case 'h:copilot-trust': {
-          const file = path.join(R.copilot(), 'config.json');
-          let key = '';
-          if (editJson(file, (o) => {
-            key = Array.isArray(o?.trusted_folders) ? 'trusted_folders' : Array.isArray(o?.trustedFolders) ? 'trustedFolders' : '';
-            if (!key || !o[key].includes(p.path)) return false;
-            o[key] = o[key].filter((x: unknown) => x !== p.path);
-            return true;
-          })) done({ kind: 'json-list', file, key, value: p.path });
+        case 'h:copilot-trust':
+          dropListed(path.join(R.copilot(), 'config.json'), (o) => (Array.isArray(o.trusted_folders) ? 'trusted_folders' : Array.isArray(o.trustedFolders) ? 'trustedFolders' : ''));
           break;
-        }
       }
     }
   } catch (e) {

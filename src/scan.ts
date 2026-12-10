@@ -17,7 +17,7 @@ import { bestCost, sessionCost } from './stats.ts';
 import { binnedSessions } from './clean.ts';
 import { loadAliases, syncStore } from './store.ts';
 import type { Contribution, GitInfo, InstructionFile, Project, Prompt, Tool } from './types.ts';
-import { validPath } from './resume.ts';
+import { followAlias, normalize, resetPaths } from './paths.ts';
 import { HOME, clean, readText, readdir, redact, skillName, slug, stat } from './util.ts';
 
 const MAX_PROMPTS = 50;
@@ -45,8 +45,7 @@ export interface ScanResult {
 export async function scanAll(): Promise<ScanResult> {
   const t0 = Date.now();
   const errors: string[] = [];
-  aliases = loadAliases();
-  realCache.clear();
+  resetPaths(loadAliases());
   const adapters: [string, () => Promise<Contribution[]>][] = [
     ['claude', scanClaude],
     ['copilot-cli', scanCopilotCli],
@@ -117,30 +116,6 @@ export async function scanAll(): Promise<ScanResult> {
   return { projects, scannedAt: Date.now(), durationMs: Date.now() - t0, errors, corpus, history };
 }
 
-/** realpath per scan: cleared by scanAll, so a folder moved or created since is seen as it is now */
-const realCache = new Map<string, string>();
-
-/** Canonical absolute path, or throws for values we refuse to treat as project paths. */
-function normalize(p: unknown): string {
-  if (typeof p !== 'string') throw new Error('non-string path');
-  const expanded = p.replace(/^~(?=$|\/)/, HOME);
-  if (!path.isAbsolute(expanded)) throw new Error('relative path'); // never resolve against our own cwd
-  let r = path.resolve(expanded);
-  r = r.length > 1 ? r.replace(/\/+$/, '') : r;
-  if (!validPath(r)) throw new Error('path with control characters');
-  // collapse /tmp vs /private/tmp and case variants on case-insensitive volumes
-  let real = realCache.get(r);
-  if (real === undefined) {
-    try {
-      real = fs.realpathSync.native(r);
-    } catch {
-      real = r;
-    }
-    realCache.set(r, real);
-  }
-  return real;
-}
-
 /** Unique, URL-safe id: readable slug + short hash of the full path (slugs alone collide: my-app vs my_app). */
 function projectId(p: string): string {
   return `${slug(p).slice(-60).replace(/^-+/, "")}-${crypto.createHash('sha1').update(p).digest('hex').slice(0, 8)}`;
@@ -152,25 +127,6 @@ function pushAll<T>(target: T[], items: T[] | undefined, cap = Infinity): void {
     if (target.length >= cap) break;
     target.push(x);
   }
-}
-
-/** Folders moved with Move to… / Recover: old path -> new path (only used while the old folder is gone). */
-let aliases = new Map<string, string>();
-
-/** The path a moved folder's leftovers (old prompts, old sessions) are listed under. */
-export function followAlias(key: string, map = aliases): string {
-  for (let hop = 0; hop < 5 && map.size; hop++) {
-    let next: string | undefined;
-    for (const [from, to] of map) {
-      if (key !== from && !key.startsWith(from + path.sep)) continue;
-      if (stat(from)?.isDirectory()) continue; // the old folder is back: it is its own project again
-      next = to + key.slice(from.length);
-      break;
-    }
-    if (!next) break;
-    key = next;
-  }
-  return key;
 }
 
 function merge(map: Map<string, Project>, c: Contribution): void {

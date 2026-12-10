@@ -1615,6 +1615,7 @@ async function cleanGo(b) {
   openModal(`
     <header class="modal-head"><h2 id="modal-title">${state.clean.exists ? 'Cleaned up' : 'Deleted'} ${esc(state.clean.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
     <p>Moved to the recycle bin: ${esc(cleanWhat(d))}.${d.projectId ? '' : ' Nothing is left of it, so it is gone from the list.'}</p>
+    ${d.projectId && d.still?.length ? `<p class="small">Still in the list because of what is left:</p><ul class="small">${d.still.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
     <p class="muted small">Restore puts it back. <b>Delete for good</b> (here or in the <a href="#" data-act="bin">recycle bin</a>) frees the space${d.pending ? ` and has its tool delete ${d.pending} conversation${d.pending === 1 ? '' : 's'}` : ''}: that can't be undone.</p>
     <div class="modal-actions"><button class="btn" data-act="cl-undo" data-id="${esc(d.id)}">Restore</button><button class="btn danger" data-act="cl-purge" data-id="${esc(d.id)}">Delete for good</button><button class="btn primary" data-act="close-modal">Done</button></div>`);
   await load(true);

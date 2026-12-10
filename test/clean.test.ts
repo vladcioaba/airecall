@@ -203,3 +203,54 @@ test('Recover: a folder renamed by hand; memory, settings and old prompts follow
   // the old folder coming back makes it its own project again
   fs.renameSync(now, gone);
 });
+
+test('Delete takes every spelling of the folder that the list shows under it (Windows D:/x vs D:\\x, slash, link)', async () => {
+  // the list groups D:/x, d:\x, x/ and a linked path under one project; Delete must remove all of them,
+  // or the leftovers bring the project straight back on the next scan
+  const dir = path.join(home, 'Work', 'Spelled');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.symlinkSync(path.join(home, 'Work'), path.join(home, 'WorkLink'));
+  const viaLink = path.join(home, 'WorkLink', 'Spelled');
+  const S = '66666666-ffff-4fff-8fff-666666666666';
+  claudeSession(S, dir, 'Spelled');
+  const cfg = JSON.parse(r('.claude.json'));
+  cfg.projects[dir + '/'] = { hasTrustDialogAccepted: true };
+  cfg.projects[viaLink] = { allowedTools: [] };
+  w('.claude.json', JSON.stringify(cfg, null, 2) + '\n');
+  fs.appendFileSync(path.join(home, '.claude/history.jsonl'), jsonl([
+    { display: 'slash', timestamp: T0 - 900, project: dir + '/', sessionId: S },
+    { display: 'link', timestamp: T0 - 800, project: viaLink },
+  ]));
+  fs.appendFileSync(path.join(home, '.codex/config.toml'), `\n[projects."${dir}/"]\ntrust_level = "trusted"\n`);
+  w('.copilot/config.json', JSON.stringify({ trusted_folders: [viaLink, other] }));
+  w('.gemini/antigravity-cli/settings.json', JSON.stringify({ trustedWorkspaces: [dir + '/'] }));
+
+  let { scan, p } = await find(dir);
+  assert.ok(p, 'listed once, under the real path');
+  assert.equal(scan.projects.filter((x) => x.name === 'Spelled').length, 1);
+  const plan = cl.planClean(scan.projects, p!);
+  const keys = plan.items.map((x) => x.key);
+  for (const k of ['h:claude-json', 'h:claude-history', 'h:codex-config', 'h:copilot-trust', 'h:agy-trust']) assert.ok(keys.includes(k), k);
+  assert.match(plan.items.find((x) => x.key === 'h:claude-history')!.label, /^2 prompts/);
+
+  const rec = cl.runClean(scan.projects, p!, keys);
+  ({ scan, p } = await find(dir));
+  assert.equal(p, undefined, 'gone from the list after Delete');
+  const after = JSON.parse(r('.claude.json')).projects;
+  assert.ok(!(dir + '/' in after) && !(viaLink in after) && after[other], 'both spellings gone, the other project kept');
+  assert.doesNotMatch(r('.claude/history.jsonl'), /"(slash|link)"/);
+  assert.ok(!r('.codex/config.toml').includes(`[projects."${dir}/"]`) && r('.codex/config.toml').includes(`[projects."${other}"]`));
+  assert.deepEqual(JSON.parse(r('.copilot/config.json')).trusted_folders, [other]);
+  assert.deepEqual(JSON.parse(r('.gemini/antigravity-cli/settings.json')).trustedWorkspaces, []);
+
+  // Restore puts each one back as it was spelled
+  cl.undoClean(rec.id);
+  const back = JSON.parse(r('.claude.json')).projects;
+  assert.ok(back[dir + '/'] && back[viaLink]);
+  assert.match(r('.claude/history.jsonl'), /"slash"[\s\S]*"link"/);
+  assert.ok(r('.codex/config.toml').includes(`[projects."${dir}/"]`));
+  assert.ok(JSON.parse(r('.copilot/config.json')).trusted_folders.includes(viaLink));
+  assert.deepEqual(JSON.parse(r('.gemini/antigravity-cli/settings.json')).trustedWorkspaces, [dir + '/']);
+  ({ p } = await find(dir));
+  assert.ok(p, 'listed again after Restore');
+});
