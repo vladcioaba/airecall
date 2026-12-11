@@ -3,6 +3,22 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.32 (2026-12-11)
+
+- **Delete for good is safer (OpenCode, Antigravity CLI):** it refuses a conversation used again after
+  it went in the recycle bin, or used in the last 2 minutes, and stops with "Nothing was deleted" when
+  the tool's database is locked instead of reporting it deleted. Sessions in a separate channel database
+  (`opencode-dev.db` …) are no longer offered for deletion; bin entries made by 0.1.31 that hold one
+  are refused, not silently dropped. If running `opencode` from the home folder leaves sessions behind,
+  it retries once from the project folder, never one with its own OpenCode config or plugins.
+- **Recycle bin:** a conversation resumed in its tool after it was binned is listed again.
+- **Clean up that fails** removes its half-made bin entry once everything is put back, so it can't keep
+  sessions hidden or be deleted for good later; a partial put-back says what it couldn't restore.
+- **Windows:** Delete compares folders without regard to letter case, so the "still holds a session"
+  and shared-folder checks work again; `~` shortening ignores case too.
+- **Start empty** opens the project's exact folder (no trimming of spaces or quotes).
+- Sessions AI Recall can't delete have no Delete button.
+
 ## 0.1.31 (2026-12-11)
 
 - **OpenCode clean-up:** OpenCode sessions can now be moved to the recycle bin (immediately hidden,

@@ -1,6 +1,6 @@
 {
   "name": "airecall",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "Local, read-only overview of all your AI coding sessions: find projects, search history, read transcripts, summarize work, and audit costs & health.",
   "author": {
     "name": "Walshard",

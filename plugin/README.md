@@ -14,7 +14,7 @@ AI Recall reads your local agent data directly on your machine (zero runtime dep
 
 ## Prerequisites
 
-- **Node.js ≥ 22.13** on `PATH` (used to launch the read-only stdio MCP server via `npx -y @walshard/airecall@0.1.31 mcp`, pinned to this plugin's version).
+- **Node.js ≥ 22.13** on `PATH` (used to launch the read-only stdio MCP server via `npx -y @walshard/airecall@0.1.32 mcp`, pinned to this plugin's version).
 - Optional global install for faster startup and full CLI/dashboard access:
   ```bash
   npm install -g @walshard/airecall
@@ -30,7 +30,7 @@ Ask `/airecall` directly for whatever you need (in Claude Code the command is `/
 
 ## Included MCP Server
 
-Runs `npx -y @walshard/airecall@0.1.31 mcp` locally over stdio with 10 strictly read-only tools (`readOnlyHint: true`):
+Runs `npx -y @walshard/airecall@0.1.32 mcp` locally over stdio with 10 strictly read-only tools (`readOnlyHint: true`):
 
 - `list_projects` — list every project folder touched by any supported AI coding tool
 - `get_project` — sessions, memory files, instruction files, plans, todos, and git status
