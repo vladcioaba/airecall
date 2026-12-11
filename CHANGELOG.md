@@ -3,6 +3,16 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.31 (2026-12-11)
+
+- **OpenCode clean-up:** OpenCode sessions can now be moved to the recycle bin (immediately hidden,
+  undoable with Restore) and deleted for good via `opencode session delete <id>` (one id at a time,
+  protecting sessions active in the last 2 minutes).
+- **New session / Continue in any CLI:** **Continue in ▾** / **Start in ▾** stays enabled even when a
+  project's old sessions have expired or been deleted, and opens a dialog letting you choose the CLI,
+  pick which sections to include in `.airecall/HANDOFF.md` (session summary, recent prompts, memory,
+  plans & todos, other sessions, instruction files), or **Start empty**.
+
 ## 0.1.30 (2026-12-10)
 
 - **Windows Delete fix:** close `history.jsonl` before swapping in the rewritten file (Windows refuses
