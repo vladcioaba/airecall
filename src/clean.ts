@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Project, Session } from './types.ts';
-import { HOME, encodeClaudePath, readJson, readText, renameSafe, replaceFile, tempBeside, tildify, tomlTopLevel } from './util.ts';
+import { HOME, clean, encodeClaudePath, num, readJson, readText, renameSafe, replaceFile, tempBeside, tildify, toMs, tomlTopLevel } from './util.ts';
 import { putEntries, summariesDir, takeEntries, withWriteLock, withWriteLockAsync } from './store.ts';
 import { validSessionId } from './resume.ts';
 import { TOOLS, onPath, windowsLine } from './tools.ts';
@@ -115,11 +115,13 @@ const isDir = (p: string) => !!fs.statSync(p, { throwIfNoEntry: false })?.isDire
 const MEMORY_NOTE = /^[^/\\\x00-\x1f]{1,200}\.md$/;
 const isLink = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink();
 const exists = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false });
-const normPath = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const normPath = (p: string) => (process.platform === 'win32' ? p.replaceAll('/', '\\').toLowerCase() : p);
+const expandTilde = (p: string) => (p === '~' || p.startsWith('~/') || p.startsWith('~\\') ? HOME + p.slice(1) : p);
 const pathEq = (a: string, b: string) => normPath(a) === normPath(b);
 const inside = (child: string, parent: string) => {
+  const sep = process.platform === 'win32' ? '\\' : path.sep;
   const c = normPath(child), p = normPath(parent);
-  return c.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+  return c.startsWith(p.endsWith(sep) ? p : p + sep);
 };
 
 function safeList(dir: string): string[] {
@@ -252,24 +254,42 @@ export function cleanableTools(): string[] {
   return [...OWN_FILES, ...Object.keys(BY_TOOL)];
 }
 
+/** True when AI Recall can delete this specific session (e.g. excludes OpenCode separate channel DBs like opencode-dev.db). */
+export function canDeleteSession(s: Pick<Session, 'tool' | 'file' | 'archived'>): boolean {
+  if (s.archived) return true;
+  if (OWN_FILES.has(s.tool)) return true;
+  const spec = BY_TOOL[s.tool];
+  return !!spec && (!spec.owns || spec.owns(s));
+}
+
+export interface ByToolSpec {
+  cmd: string;
+  files: (id: string) => string[];
+  argv: (ids: string[]) => string[];
+  batch?: number;
+  idRe: RegExp;
+  sharedDb?: boolean;
+  /** extra environment variables for the tool's delete command */
+  env?: Record<string, string>;
+  /** if running from HOME leaves sessions behind, retry from the project folder when it carries no tool config */
+  retryInProject?: boolean;
+  /** optional filter when only some sessions of this tool can be deleted by its CLI */
+  owns?: (s: Pick<Session, 'file'>) => boolean;
+  /**
+   * Look up which ids still exist in this tool's files/database and each session's last-updated time (ms).
+   * When `strict` is true (Delete for good), throws if an existing DB cannot be read (e.g. locked) instead of pretending rows are gone,
+   * and sets `channel` when a session lives in a separate channel DB the default CLI cannot edit.
+   */
+  inspect: (ids: string[], strict?: boolean) => Map<string, { updatedAt?: number; channel?: string }>;
+}
+
 /**
  * Tools that keep conversations in databases/indexes only they should edit (Antigravity CLI, OpenCode).
  * Clean up puts their conversations in the recycle bin without touching them (AI Recall just stops
  * listing them); "Delete for good" asks the tool itself to delete them, and that step can't be undone.
  * `files`: per-session files on disk (empty when every session lives in a shared DB, `sharedDb: true`).
  */
-export const BY_TOOL: Record<
-  string,
-  {
-    cmd: string;
-    files: (id: string) => string[];
-    argv: (ids: string[]) => string[];
-    batch?: number;
-    idRe: RegExp;
-    sharedDb?: boolean;
-    present: (ids: string[]) => Set<string>;
-  }
-> = {
+export const BY_TOOL: Record<string, ByToolSpec> = {
   antigravity: {
     cmd: 'agy',
     files: (id) => [path.join(R.agy(), 'conversations', `${id}.db`), path.join(R.agy(), 'brain', id), path.join(R.agy(), 'annotations', `${id}.pbtxt`)],
@@ -277,24 +297,44 @@ export const BY_TOOL: Record<
     batch: 50,
     idRe: /^[0-9a-f-]{8,64}$/i,
     // still known to agy: any of its files, or its row in conversation_summaries.db
-    present: (ids) => {
+    inspect: (ids, strict = false) => {
       const root = R.agy();
-      const out = new Set(ids.filter((id) => BY_TOOL.antigravity!.files(id).some(exists)));
+      const out = new Map<string, { updatedAt?: number }>();
+      for (const id of ids) {
+        const fsHere = BY_TOOL.antigravity!.files(id).filter(exists);
+        if (fsHere.length) {
+          const conv = path.join(root, 'conversations', `${id}.db`);
+          const mtime = fs.statSync(conv, { throwIfNoEntry: false })?.mtimeMs;
+          out.set(id, { updatedAt: mtime });
+        }
+      }
       const db = path.join(root, 'conversation_summaries.db');
-      if (out.size < ids.length && fs.lstatSync(db, { throwIfNoEntry: false })?.isFile())
+      if (fs.lstatSync(db, { throwIfNoEntry: false })?.isFile())
         try {
           const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
           const d = new DatabaseSync(db, { readOnly: true });
           try {
+            d.exec('PRAGMA query_only = ON');
             if ((d.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'").get() as { n: number }).n) {
-              const q = d.prepare('SELECT 1 AS x FROM conversation_summaries WHERE conversation_id = ? LIMIT 1');
-              for (const id of ids) if (!out.has(id) && q.get(id)) out.add(id);
+              const cols = new Set((d.prepare('PRAGMA table_info(conversation_summaries)').all() as { name: string }[]).map((r) => r.name));
+              const q = d.prepare(cols.has('last_modified_time')
+                ? 'SELECT last_modified_time AS t FROM conversation_summaries WHERE conversation_id = ? LIMIT 1'
+                : 'SELECT 1 AS x FROM conversation_summaries WHERE conversation_id = ? LIMIT 1');
+              for (const id of ids) {
+                const row = q.get(id) as { t?: unknown } | undefined;
+                if (!row) continue;
+                const ts = toMs(row.t);
+                const prev = out.get(id)?.updatedAt;
+                out.set(id, { updatedAt: ts && prev ? Math.max(ts, prev) : ts ?? prev });
+              }
             }
           } finally {
             d.close();
           }
-        } catch {
-          /* locked or a schema we don't know: go by the files */
+        } catch (e) {
+          if (strict) throw new Error(`Could not read Antigravity CLI's database (is agy using it?): ${(e as Error).message}. Nothing was deleted.`);
+          // Non-strict preview/fallback: never pretend DB-only conversations are gone when the DB is temporarily locked
+          for (const id of ids) if (!out.has(id)) out.set(id, {});
         }
       return out;
     },
@@ -306,14 +346,15 @@ export const BY_TOOL: Record<
     batch: 1,
     idRe: /^[A-Za-z0-9][A-Za-z0-9_-]{3,80}$/,
     sharedDb: true,
-    // still present in OpenCode's opencode*.db (session_v2 or legacy session table)
-    present: (ids) => {
-      const out = new Set<string>();
+    env: { OPENCODE_DISABLE_PROJECT_CONFIG: 'true' },
+    retryInProject: true,
+    // `opencode session delete` only edits the default channel DB (opencode.db), not opencode-dev.db etc.
+    owns: (s) => !s.file || pathEq(path.basename(s.file), 'opencode.db'),
+    inspect: (ids, strict = false) => {
+      const out = new Map<string, { updatedAt?: number; channel?: string }>();
       const dir = R.opencode();
-      for (const name of safeList(dir)) {
-        if (!/^opencode(-[A-Za-z0-9._-]+)?\.db$/.test(name)) continue;
-        const db = path.join(dir, name);
-        if (!fs.lstatSync(db, { throwIfNoEntry: false })?.isFile()) continue;
+      const db = path.join(dir, 'opencode.db');
+      if (fs.lstatSync(db, { throwIfNoEntry: false })?.isFile())
         try {
           const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
           const d = new DatabaseSync(db, { readOnly: true });
@@ -321,14 +362,59 @@ export const BY_TOOL: Record<
             d.exec('PRAGMA query_only = ON');
             const tables = new Set((d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
             const table = tables.has('session_v2') ? 'session_v2' : tables.has('session') ? 'session' : undefined;
-            if (!table) continue;
-            const q = d.prepare(`SELECT 1 AS x FROM ${table} WHERE id = ? LIMIT 1`);
-            for (const id of ids) if (!out.has(id) && q.get(id)) out.add(id);
+            if (table) {
+              const cols = new Set((d.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((r) => r.name));
+              const sel = [cols.has('time_updated') ? 'time_updated' : 'NULL AS time_updated', cols.has('time_created') ? 'time_created' : 'NULL AS time_created'].join(', ');
+              const q = d.prepare(`SELECT ${sel} FROM ${table} WHERE id = ? LIMIT 1`);
+              const msgTable = tables.has('session_message') ? 'session_message' : tables.has('message') ? 'message' : undefined;
+              let mq: { get: (id: string) => unknown } | undefined;
+              if (msgTable) {
+                const mcols = new Set((d.prepare(`PRAGMA table_info(${msgTable})`).all() as { name: string }[]).map((r) => r.name));
+                const msel = [mcols.has('time_updated') ? 'MAX(time_updated) AS tu' : 'NULL AS tu', mcols.has('time_created') ? 'MAX(time_created) AS tc' : 'NULL AS tc'];
+                if (mcols.has('session_id') && (mcols.has('time_updated') || mcols.has('time_created')))
+                  mq = d.prepare(`SELECT ${msel.join(', ')} FROM ${msgTable} WHERE session_id = ?`);
+              }
+              for (const id of ids) {
+                const row = q.get(id) as { time_updated?: unknown; time_created?: unknown } | undefined;
+                if (!row) continue;
+                const mrow = mq?.get(id) as { tu?: unknown; tc?: unknown } | undefined;
+                const ts = [toMs(num(row.time_updated) || undefined), toMs(num(row.time_created) || undefined), toMs(num(mrow?.tu) || undefined), toMs(num(mrow?.tc) || undefined)].filter((x): x is number => !!x);
+                out.set(id, { updatedAt: ts.length ? Math.max(...ts) : undefined });
+              }
+            }
           } finally {
             d.close();
           }
-        } catch {
-          /* locked or a schema we don't know */
+        } catch (e) {
+          if (strict) throw new Error(`Could not read OpenCode's database (is OpenCode running and locking it?): ${(e as Error).message}. Nothing was deleted.`);
+          // Non-strict preview/fallback: never pretend sessions are gone when the DB is temporarily locked
+          for (const id of ids) out.set(id, {});
+        }
+      // On Delete for good: catch legacy 0.1.31 bin entries whose session actually lives in a separate channel DB (opencode-dev.db, etc.)
+      if (strict) {
+        const missing = ids.filter((id) => !out.has(id));
+        if (missing.length) {
+          const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+          for (const name of safeList(dir)) {
+            if (!/^opencode-[A-Za-z0-9._-]+\.db$/.test(name)) continue;
+            const cdb = path.join(dir, name);
+            if (!fs.lstatSync(cdb, { throwIfNoEntry: false })?.isFile()) continue;
+            try {
+              const d = new DatabaseSync(cdb, { readOnly: true });
+              try {
+                d.exec('PRAGMA query_only = ON');
+                const tables = new Set((d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
+                const table = tables.has('session_v2') ? 'session_v2' : tables.has('session') ? 'session' : undefined;
+                if (!table) continue;
+                const q = d.prepare(`SELECT 1 AS x FROM ${table} WHERE id = ? LIMIT 1`);
+                for (const id of missing) if (!out.has(id) && q.get(id)) out.set(id, { channel: name });
+              } finally {
+                d.close();
+              }
+            } catch (e) {
+              throw new Error(`Could not read OpenCode's channel database ${name} (is OpenCode running and locking it?): ${(e as Error).message}. Nothing was deleted.`);
+            }
+          }
         }
       }
       return out;
@@ -426,29 +512,36 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   // 1) sessions
   const live = new Set<string>();
   const shared = new Map<string, number>();
+  const channelDbs = new Map<string, { tool: string; count: number }>();
   // a Claude Code folder that is a link (synced elsewhere): removing the link hides it, the files stay where it points
   const claudeDirs = claudeDirsOf(p);
   const linkMode = claudeDirs.length > 0 && claudeDirs.every(isLink);
   const inLink = (s: Session) => linkMode && s.tool === 'claude' && !!s.file && !s.archived && claudeDirs.some((d) => pathEq(d, path.dirname(path.resolve(s.file!))));
   // check once per tool which BY_TOOL sessions are still present in that tool's DB/index
-  const byToolPresent = new Map<string, Set<string>>();
+  const byToolInfo = new Map<string, Map<string, { updatedAt?: number }>>();
   for (const tool of Object.keys(BY_TOOL)) {
-    const ids = p.sessions.filter((s) => s.tool === tool && !s.archived && validSessionId(s.id)).map((s) => s.id);
-    if (ids.length) byToolPresent.set(tool, BY_TOOL[tool]!.present(ids));
+    const ids = p.sessions.filter((s) => s.tool === tool && !s.archived && canDeleteSession(s) && validSessionId(s.id)).map((s) => s.id);
+    if (ids.length) byToolInfo.set(tool, BY_TOOL[tool]!.inspect(ids, false));
   }
   for (const s of p.sessions) {
     if (!validSessionId(s.id)) continue;
     const byTool = BY_TOOL[s.tool];
-    if (!OWN_FILES.has(s.tool) && !byTool && !s.archived) {
-      shared.set(s.tool, (shared.get(s.tool) ?? 0) + 1);
+    if (!canDeleteSession(s)) {
+      if (byTool && s.file) {
+        const base = path.basename(s.file);
+        const cur = channelDbs.get(base) ?? { tool: s.tool, count: 0 };
+        cur.count++;
+        channelDbs.set(base, cur);
+      } else shared.set(s.tool, (shared.get(s.tool) ?? 0) + 1);
       continue;
     }
     const files = byTool ? byTool.files(s.id).filter(exists) : sessionFiles(s).files;
-    const stillThere = byTool ? !!byToolPresent.get(s.tool)?.has(s.id) : files.length > 0;
+    const info = byTool ? byToolInfo.get(s.tool)?.get(s.id) : undefined;
+    const stillThere = byTool ? !!info : files.length > 0;
     // the transcript itself, not its folders (those change whenever anything inside is touched);
     // for shared-DB tools (OpenCode) use the session's own last-updated time, not the shared DB mtime
     const mtime = byTool
-      ? (!s.archived && stillThere ? (s.end ?? 0) : 0)
+      ? (!s.archived && stillThere ? (info?.updatedAt ?? s.end ?? 0) : 0)
       : s.file && !s.archived ? (fs.statSync(s.file, { throwIfNoEntry: false })?.mtimeMs ?? 0) : 0;
     const isLive = !!s.running || (!s.archived && now - mtime < LIVE_MS);
     if (isLive) live.add(s.tool);
@@ -470,6 +563,7 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       end: s.end,
     });
   }
+  for (const [file, { tool, count }] of channelDbs) notCleaned.push(`${label(tool)}: ${count} session${count === 1 ? '' : 's'} kept in ${file} (a separate channel database). Delete ${count === 1 ? 'it' : 'them'} in that ${label(tool)} channel.`);
   for (const [t, n] of shared) notCleaned.push(`${label(t)}: ${n} session${n === 1 ? '' : 's'} kept in ${label(t)}'s own database. Delete ${n === 1 ? 'it' : 'them'} in ${label(t)}.`);
 
   // 2) agent folders and files inside the project
@@ -502,8 +596,8 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
 
   // 3) what the tools keep about this folder in your home folder
   if (claudeDirs.length) {
-    const mineDirs = new Set(claudeDirs);
-    const twins = projects.filter((q) => q !== p && claudeDirsOf(q).some((d) => mineDirs.has(d)));
+    const mineDirs = new Set(claudeDirs.map(normPath));
+    const twins = projects.filter((q) => q !== p && claudeDirsOf(q).some((d) => mineDirs.has(normPath(d))));
     const mem = claudeDirs.reduce((n, d) => n + safeList(path.join(d, 'memory')).filter((f) => f.endsWith('.md')).length, 0);
     items.push({
       key: 'h:claude-folder',
@@ -532,7 +626,7 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       n.bytes += size(f);
     }
   for (const [name, n] of [...notes].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const m = p.memory.find((x) => x.tool === 'claude' && n.files.includes(x.path));
+    const m = p.memory.find((x) => x.tool === 'claude' && n.files.some((f) => pathEq(f, x.path)));
     items.push({ key: `m:${name}`, group: 'memory', tool: 'claude', label: name, sub: [m?.type, m?.description].filter(Boolean).join(': ') || undefined, shown: n.files.map(tildify), bytes: n.bytes, on: false, end: m?.mtime });
   }
   const cfgRaw = readText(R.claudeJson(), 64 * 1024 * 1024);
@@ -569,7 +663,8 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   }
   const qwenDirs = qwenDirsOf(p);
   if (qwenDirs.length) {
-    const others = projects.some((q) => q !== p && q.sessions.some((s) => s.tool === 'qwen' && s.file && qwenDirs.includes(path.dirname(path.dirname(s.file)))));
+    const qwenSet = new Set(qwenDirs.map(normPath));
+    const others = projects.some((q) => q !== p && q.sessions.some((s) => s.tool === 'qwen' && s.file && qwenSet.has(normPath(path.dirname(path.dirname(s.file))))));
     items.push({ key: 'h:qwen', group: 'home', tool: 'qwen', needs: 'qwen', label: "Qwen Code's folder for this project", shown: qwenDirs.map(tildify), bytes: qwenDirs.reduce((n, d) => n + size(d), 0), on: !others && !live.has('qwen'), blocked: others ? 'Shared with another folder' : live.has('qwen') ? 'A Qwen Code session is open here' : undefined });
   }
   const agyHistory = jsonLines(path.join(R.agy(), 'history.jsonl')).filter((x) => mine(x.o?.workspace));
@@ -739,7 +834,7 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[], saved
   const blocked = items.find((x) => x.blocked);
   if (blocked) throw new Error(`${blocked.label}: ${blocked.blocked}`);
   for (const h of items.filter((x) => x.needs)) {
-    const left = plan.items.find((x) => x.group === 'session' && x.tool === h.needs && !keys.includes(x.key) && x.shown.some((f) => h.shown.some((d) => f.startsWith(d + '/') || f.startsWith(d + path.sep))));
+    const left = plan.items.find((x) => x.group === 'session' && x.tool === h.needs && !keys.includes(x.key) && x.shown.some((f) => h.shown.some((d) => inside(expandTilde(f), expandTilde(d)))));
     if (left) throw new Error(`${h.label} still holds the session "${left.label}": pick it too, or keep the folder.`);
   }
 
@@ -917,10 +1012,36 @@ function runCleanUnlocked(projects: Project[], p: Project, keys: string[], saved
       }
     }
   } catch (e) {
-    undoOps(m);
-    m.undone = Date.now();
-    try { writeManifest(dir, m); } catch {}
-    throw new Error(`Clean up stopped and everything was put back: ${(e as Error).message}`);
+    const skipped = undoOps(m);
+    if (!skipped.length) {
+      // Everything was put back: remove the aborted backup dir (or mark it undone) so a stale manifest can never hide sessions or be purged later
+      let cleared = false;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        cleared = !exists(dir);
+      } catch {}
+      if (!cleared) {
+        try {
+          m.undone = Date.now();
+          writeManifest(dir, m);
+          cleared = true;
+        } catch {}
+      }
+      if (!cleared) throw new Error(`Clean up stopped and files were put back, but ${tildify(dir)} could not be cleared (Restore it in the recycle bin): ${(e as Error).message}`);
+      throw new Error(`Clean up stopped and everything was put back: ${(e as Error).message}`);
+    }
+    // Never leave pending tool-DB sessions in a partial-rollback manifest where Delete for good could later delete them
+    const pendingKeys = new Set(m.ops.filter((o): o is Extract<Op, { kind: 'pending' }> => o.kind === 'pending').map((o) => `s:${o.tool}:${o.id}`));
+    if (pendingKeys.size) {
+      m.ops = m.ops.filter((o) => o.kind !== 'pending');
+      m.items = m.items.filter((it) => !pendingKeys.has(it.key));
+    }
+    let savedManifest = false;
+    try {
+      writeManifest(dir, m);
+      savedManifest = true;
+    } catch {}
+    throw new Error(`Clean up stopped (could not put back: ${skipped.join('; ')}${savedManifest ? '' : `; and ${tildify(dir)} could not be updated`}): ${(e as Error).message}`);
   }
   return record(m, dir);
 }
@@ -1041,24 +1162,59 @@ async function purgeCleanUnlocked(id: string): Promise<CleanRecord> {
       if (!spec || !mine.length) continue;
       const name = TOOLS[tool]?.label ?? tool;
       const ids = mine.map((o) => o.id);
-      const there = spec.present(ids);
+      const there = spec.inspect(ids, true);
       if (there.size) {
+        const now = Date.now();
+        for (const [sid, info] of there) {
+          if (info.channel)
+            throw new Error(`${name} conversation ${sid} lives in ${info.channel} (a separate channel database). Restore this recycle-bin entry and delete it in that ${name} channel. Nothing was deleted.`);
+          if (info.updatedAt && info.updatedAt > m.at)
+            throw new Error(`${name} conversation ${sid} was used again after you put it in the recycle bin. Restore it from the recycle bin (or delete it fresh once you're done). Nothing was deleted.`);
+          if (info.updatedAt && now - info.updatedAt < LIVE_MS)
+            throw new Error(`${name} conversation ${sid} is open or was just used in ${name}. Close it there and try again. Nothing was deleted.`);
+        }
         if (!onPath(spec.cmd)) throw new Error(`${name} has to delete its conversations itself, and ${spec.cmd} is not on PATH here. Nothing was deleted.`);
         const list = ids.filter((x) => there.has(x));
         const step = spec.batch ?? 50; // 50 ids stay under Windows' 8191-character command line; 1 for single-id tools
-        try {
-          for (let i = 0; i < list.length; i += step) await runTool(spec.argv(list.slice(i, i + step)));
-        } finally {
-          const left = spec.present(ids);
-          for (const o of mine) if (!left.has(o.id)) o.gone = Date.now();
-          writeManifest(dir, m);
+        const runBatches = async (batchIds: string[], cwd: string) => {
+          let err: unknown;
+          let out = '';
+          try {
+            for (let i = 0; i < batchIds.length; i += step) {
+              const s = await runTool(spec.argv(batchIds.slice(i, i + step)), cwd, spec.env);
+              if (s) out = s;
+            }
+          } catch (e) {
+            err = e;
+          }
+          return { err, out };
+        };
+        let { err: runErr, out: lastOut } = await runBatches(list, HOME);
+        // On error: best-effort check (treats locked DB as still present) so completed batches are saved without masking runErr.
+        // On success: strict check so a locked DB never falsely marks sessions gone.
+        let left = spec.inspect(ids, !runErr);
+        // Some builds may scope deletion to cwd: if running from HOME left rows behind, retry from the project folder
+        // ONLY when it exists and has no repo-local OpenCode config/plugins on its path (never execute untrusted repo plugins).
+        if (spec.retryInProject && left.size) {
+          const projCwd = safeProjectCwd(m.path);
+          const retryIds = projCwd ? ids.filter((x) => left.has(x) && !left.get(x)?.channel) : [];
+          if (projCwd && retryIds.length) {
+            ({ err: runErr, out: lastOut } = await runBatches(retryIds, projCwd));
+            left = spec.inspect(ids, !runErr);
+          }
         }
+        for (const o of mine) if (!left.has(o.id)) o.gone = Date.now();
+        writeManifest(dir, m);
+        if (runErr) throw runErr;
+        const kept = mine.filter((o) => !o.gone).length;
+        if (kept)
+          throw new Error(
+            `${name} kept ${kept} conversation${kept === 1 ? '' : 's'}${lastOut ? ` (${lastOut})` : ''}: ${kept === 1 ? 'it' : 'they'} may be open in ${name} or need to be deleted from inside ${name}. Nothing else was deleted.`,
+          );
       } else {
         for (const o of mine) o.gone = Date.now();
         writeManifest(dir, m);
       }
-      const kept = mine.filter((o) => !o.gone).length;
-      if (kept) throw new Error(`${name} kept ${kept} conversation${kept === 1 ? '' : 's'}: ${kept === 1 ? 'it is' : 'they are'} probably open in ${name}. Close ${kept === 1 ? 'it' : 'them'} there and try again. Nothing else was deleted.`);
     }
   }
   const r = record(m, dir);
@@ -1066,14 +1222,39 @@ async function purgeCleanUnlocked(id: string): Promise<CleanRecord> {
   return r;
 }
 
+/**
+ * Returns the real directory `dir` when it is safe to pass as `cwd` to a tool's delete CLI
+ * (exists, not a link or macOS app bundle, not HOME, and carries no repo-local OpenCode config/plugins).
+ */
+function safeProjectCwd(dir: string): string | undefined {
+  if (!dir || isLink(dir)) return undefined;
+  const real = realOr(dir);
+  const homeReal = realOr(HOME);
+  if (!isDir(real) || pathEq(real, homeReal)) return undefined;
+  let cur = real;
+  for (;;) {
+    if (pathEq(cur, homeReal)) break;
+    if (/\.app$/i.test(path.basename(cur)) || exists(path.join(cur, '.opencode')) || exists(path.join(cur, 'opencode.json')) || exists(path.join(cur, 'opencode.jsonc')))
+      return undefined;
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    cur = up;
+  }
+  return real;
+}
+
 /** Run a tool's own delete command: fixed words + validated ids, no shell (Windows: one checked cmd.exe line). */
-function runTool(argv: string[]): Promise<void> {
-  const opts = { cwd: HOME, timeout: 120_000, windowsHide: true, encoding: 'utf8' as const, maxBuffer: 4 * 1024 * 1024 };
+function runTool(argv: string[], cwd = HOME, extraEnv?: Record<string, string>): Promise<string> {
+  // Keep PWD in sync with cwd on POSIX (some CLIs read $PWD over process.cwd()).
+  const env = { ...process.env, ...(process.platform === 'win32' ? {} : { PWD: cwd }), ...extraEnv };
+  const opts = { cwd, env, timeout: 120_000, windowsHide: true, encoding: 'utf8' as const, maxBuffer: 4 * 1024 * 1024 };
   return new Promise((resolve, reject) => {
+    const snippet = (s: string) => clean(s).trim().split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' ').slice(0, 300);
     const done = (err: Error | null, stdout: string, stderr: string) => {
-      if (!err) return resolve();
-      const said = String(stderr || stdout || err.message || '').trim().split('\n').slice(-2).join(' ').slice(0, 300);
-      reject(new Error(`${argv.slice(0, 3).join(' ')} failed${said ? `: ${said}` : ''}. Nothing else was deleted.`));
+      const said = snippet(stderr || stdout || '');
+      if (!err) return resolve(said);
+      const msg = said || snippet(err.message || '');
+      reject(new Error(`${argv.slice(0, 3).join(' ')} failed${msg ? `: ${msg}` : ''}. Nothing else was deleted.`));
     };
     if (process.platform === 'win32') {
       const line = windowsLine(argv);
@@ -1095,6 +1276,8 @@ export function binnedSessions(later?: Map<string, number>): Set<string> {
   if (!root) return out;
   const ids = new Set(safeList(root).filter((x) => CLEAN_ID.test(x))); // all of them: a session stays hidden however full the bin gets
   for (const k of binCache.keys()) if (!ids.has(k)) binCache.delete(k);
+  const pendingByTool = new Map<string, Set<string>>();
+  const entries: { keys: string[]; back: Map<string, string>; pending: { tool: string; id: string }[]; at: number }[] = [];
   for (const id of ids) {
     const file = path.join(root, id, 'manifest.json');
     // every write swaps in a new file (replaceFile), so its inode changes even when the clock hasn't ticked
@@ -1105,9 +1288,14 @@ export function binnedSessions(later?: Map<string, number>): Set<string> {
       // read once per change: this runs on every scan
       const keys: string[] = [];
       const back = new Map<string, string>();
+      const pending: { tool: string; id: string }[] = [];
       const m = readJson<Manifest>(file);
       if (m && !m.undone && Array.isArray(m.ops)) {
-        for (const o of m.ops) if (o?.kind === 'pending' && typeof o.tool === 'string' && typeof o.id === 'string') keys.push(`${o.tool}:${o.id}`);
+        for (const o of m.ops)
+          if (o?.kind === 'pending' && !o.gone && typeof o.tool === 'string' && typeof o.id === 'string') {
+            keys.push(`${o.tool}:${o.id}`);
+            pending.push({ tool: o.tool, id: o.id });
+          }
         for (const it of Array.isArray(m.items) ? m.items : []) {
           if (it?.group !== 'session' || typeof it.key !== 'string' || !it.key.startsWith('s:')) continue;
           keys.push(it.key.slice(2));
@@ -1117,15 +1305,28 @@ export function binnedSessions(later?: Map<string, number>): Set<string> {
           if (first) back.set(it.key.slice(2), first.from);
         }
       }
-      binCache.set(id, (c = { stamp, keys, back, at: Number(m?.at) || 0 }));
+      binCache.set(id, (c = { stamp, keys, back, pending, at: Number(m?.at) || 0 }));
     }
+    entries.push(c);
+    for (const p of c.pending) if (BY_TOOL[p.tool]) (pendingByTool.get(p.tool) ?? pendingByTool.set(p.tool, new Set()).get(p.tool)!).add(p.id);
+  }
+  const liveUpdated = new Map<string, number>();
+  for (const [tool, sids] of pendingByTool) {
+    for (const [sid, info] of BY_TOOL[tool]!.inspect([...sids], false)) if (info.updatedAt) liveUpdated.set(`${tool}:${sid}`, info.updatedAt);
+  }
+  for (const c of entries) {
     // put back from the archive (or copied back by hand) while still in the bin: it is in its tool again;
-    // archived after it was deleted: the newer choice wins, it is listed as archived
-    for (const k of c.keys) if (!(c.back.has(k) && exists(c.back.get(k)!)) && !((later?.get(k) ?? 0) > c.at)) out.add(k);
+    // resumed in its tool after binning, or archived after it was deleted: the newer choice wins
+    for (const k of c.keys) {
+      if (c.back.has(k) && exists(c.back.get(k)!)) continue;
+      if ((liveUpdated.get(k) ?? 0) > c.at) continue;
+      if ((later?.get(k) ?? 0) > c.at) continue;
+      out.add(k);
+    }
   }
   return out;
 }
-const binCache = new Map<string, { stamp: string; keys: string[]; back: Map<string, string>; at: number }>();
+const binCache = new Map<string, { stamp: string; keys: string[]; back: Map<string, string>; pending: { tool: string; id: string }[]; at: number }>();
 
 /**
  * The conversations in one recycle-bin entry and where their files are now (the bin's copies; Antigravity

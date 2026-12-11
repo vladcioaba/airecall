@@ -227,6 +227,12 @@ export function pidAlive(pid: number): boolean {
 }
 
 export function tildify(p: string): string {
+  if (process.platform === 'win32') {
+    const pl = p.toLowerCase(), hl = HOME.toLowerCase();
+    if (pl === hl) return '~';
+    if (pl.startsWith(hl + '\\') || pl.startsWith(hl + '/')) return clean('~' + p.slice(HOME.length));
+    return clean(p);
+  }
   return clean(p === HOME ? '~' : p.startsWith(HOME + path.sep) ? '~' + p.slice(HOME.length) : p);
 }
 

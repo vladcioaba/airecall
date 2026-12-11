@@ -983,7 +983,7 @@ function factsRow(p) {
 function latest(p) { return p.sessions.find((s) => s.resume && !s.archived); }
 /** Delete one session: it goes to the recycle bin (Restore puts it back). Open sessions can't go. */
 function delBtn(s, size = 'small') {
-  if (!state.cleanable?.includes(s.tool)) return '';
+  if (s.canDelete === false || !state.cleanable?.includes(s.tool)) return '';
   return ` <button class="btn ${size} del-btn" data-act="del-session" data-tool="${esc(s.tool)}" data-session="${esc(s.id)}" ${s.running ? 'disabled title="Open in its tool: close it first"' : 'title="Move this session to the recycle bin. Restore puts it back; it is gone only when you delete it for good there."'} aria-label="Delete session">Delete</button>`;
 }
 /** The newest resumable session of each CLI in this project, newest first. */
@@ -2317,7 +2317,7 @@ $('#modal').addEventListener('click', async (e) => {
       const tool = $('#ho-tool')?.value;
       if (!ho || !tool) return;
       const where = $('#ho-where')?.value || ho.where || 'window';
-      if (b.dataset.mode === 'new') return launch({ action: 'new', path: ho.p.path, tool, where }, TOOL_LABEL[tool] ?? tool);
+      if (b.dataset.mode === 'new') return launch({ action: 'new', id: ho.p.id, tool, where }, TOOL_LABEL[tool] ?? tool);
       const include = { session: false, prompts: false, plans: false, memory: false, others: false, instructions: false };
       for (const x of document.querySelectorAll('.ho-inc')) include[x.dataset.key] = x.checked;
       const sessionId = include.session ? ($('#ho-session')?.value || ho.p.sessions[0]?.id) : undefined;

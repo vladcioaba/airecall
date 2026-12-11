@@ -18,7 +18,7 @@ import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { listMoves, planMove, resolveTarget, runMove, suggestNewHome, undoMove } from './move.ts';
-import { cleanableTools, listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
+import { canDeleteSession, cleanableTools, listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
 import { archiveDir, archiveFromBin, archiveSessions, archivedMarkdown, defaultArchiveDir, deleteArchived, gitWarning, itemDir, listArchive, setArchiveDir, unarchive } from './archive.ts';
 import { pluginCommand, removeSkill, setSkillMode, skillInventory, skillPath, type SkillMode } from './skills.ts';
 import { bestCost, computeStats, sessionCost } from './stats.ts';
@@ -79,6 +79,7 @@ function detail(p: Project, projects: Project[] = []) {
       cost: bestCost(sessionCost(s)) || undefined,
       failures: events?.filter((e) => e.kind === 'tool' || e.kind === 'api').length || undefined,
       traceable: canTrace(s) || undefined,
+      canDelete: canDeleteSession(s),
       resume: p.exists && !s.archived && s.tool !== 'vscode-copilot' ? resumeCommand(p.path, s.tool, s.id) : undefined,
     })),
     resume: p.exists ? resumeCommand(p.path, 'claude') : undefined,
@@ -110,6 +111,28 @@ class HttpError extends Error {
     super(msg);
     this.status = status;
   }
+}
+
+/** Resolve the target directory for POST /api/launch with action === 'new'. Exported for testing. */
+export function resolveNewDir(body: { id?: unknown; path?: unknown }, projects: Project[]): { dir: string; project?: Project } {
+  if (typeof body.id === 'string') {
+    // Known project: use its exact canonical path verbatim (never strip trailing spaces or quotes from real folder names)
+    const project = projects.find((x) => x.id === body.id);
+    if (!project || !project.exists) throw new HttpError(404, 'unknown project');
+    const st = fs.statSync(project.path, { throwIfNoEntry: false });
+    if (!st) throw new HttpError(400, `${project.path} does not exist (create the folder first)`);
+    if (!st.isDirectory()) throw new HttpError(400, `${project.path} is not a folder`);
+    return { dir: project.path, project };
+  }
+  // Explorer's "Copy as path" and macOS "Copy as Pathname" in some shells wrap the path in quotes
+  const raw = typeof body.path === 'string' ? body.path.trim().replace(/^(["'])(.*)\1$/s, '$2').trim() : '';
+  if (!raw) throw new HttpError(400, 'choose a folder first');
+  const dir = path.resolve(raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(os.homedir(), raw.slice(1)) : raw);
+  if (!validPath(dir)) throw new HttpError(400, 'not a valid folder path');
+  const st = fs.statSync(dir, { throwIfNoEntry: false });
+  if (!st) throw new HttpError(400, `${dir} does not exist (create the folder first)`);
+  if (!st.isDirectory()) throw new HttpError(400, `${dir} is not a folder`);
+  return { dir };
 }
 
 /**
@@ -227,14 +250,9 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (body.where === 'here' && (!opts.pick || done)) throw new HttpError(400, '"here" needs the picker');
         let dir: string, project: Project | undefined, handoff = false, prompt: string | undefined;
         if (body.action === 'new') {
-          // Explorer's "Copy as path" and macOS "Copy as Pathname" in some shells wrap the path in quotes
-          const raw = typeof body.path === 'string' ? body.path.trim().replace(/^(["'])(.*)\1$/s, '$2').trim() : '';
-          if (!raw) throw new HttpError(400, 'choose a folder first');
-          dir = path.resolve(raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(os.homedir(), raw.slice(1)) : raw);
-          if (!validPath(dir)) throw new HttpError(400, 'not a valid folder path');
-          const st = fs.statSync(dir, { throwIfNoEntry: false });
-          if (!st) throw new HttpError(400, `${dir} does not exist (create the folder first)`);
-          if (!st.isDirectory()) throw new HttpError(400, `${dir} is not a folder`);
+          const got = resolveNewDir(body, typeof body.id === 'string' ? (await getScan()).projects : []);
+          dir = got.dir;
+          project = got.project;
         } else if (body.action === 'handoff') {
           const scan = await getScan();
           project = scan.projects.find((x) => x.id === body.id);

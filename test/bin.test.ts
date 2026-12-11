@@ -100,7 +100,7 @@ test('agy: Delete for good runs agy; a conversation agy keeps leaves the record 
   const p = await project();
   const r = cl.runClean([p], p, [`s:antigravity:${A}`]);
   fs.writeFileSync(path.join(root, 'presence', `${A}.lock`), ''); // opened in agy meanwhile
-  await assert.rejects(() => cl.purgeClean(r.id), /kept 1 conversation/);
+  await assert.rejects(() => cl.purgeClean(r.id), /kept 1 conversation \(Skipped 1 active conversation/);
   assert.ok(cl.listCleans(50).some((c) => c.id === r.id && c.pending === 1), 'still in the bin');
   fs.rmSync(path.join(root, 'presence', `${A}.lock`));
   await cl.purgeClean(r.id);
@@ -269,4 +269,224 @@ db.close();
   const checkDb = new DatabaseSync(ocDbPath, { readOnly: true });
   assert.deepEqual((checkDb.prepare('SELECT id FROM session_v2 ORDER BY id').all() as { id: string }[]).map((x) => x.id), [ocLive], 'only active session remains in opencode.db');
   checkDb.close();
+});
+
+test('opencode: Delete for good refuses a conversation resumed after binning, and binnedSessions stops hiding it', async () => {
+  const ocDir = path.join(home, '.local', 'share', 'opencode');
+  const ocDbPath = path.join(ocDir, 'opencode.db');
+  const ocLog = path.join(home, 'opencode-calls.log');
+  fs.rmSync(ocLog, { force: true });
+
+  const ocResumed = 'ses_01a79c031ffeoTF781ma9RESU1';
+  const ocMsgResumed = 'ses_01a79c031ffeoTF781ma9RESU2';
+  const ocHot = 'ses_01a79c031ffeoTF781ma9HOT00';
+  const oldMs = Date.parse(old);
+  const db = new DatabaseSync(ocDbPath);
+  db.exec('CREATE TABLE IF NOT EXISTS session_message (session_id text, type text, seq integer, data text, time_created integer)');
+  const ins = db.prepare('INSERT OR REPLACE INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)');
+  ins.run(ocResumed, app, 'Resumed via session row', oldMs, oldMs);
+  ins.run(ocMsgResumed, app, 'Resumed via message row', oldMs, oldMs);
+  ins.run(ocHot, app, 'Became active before purge', oldMs, oldMs);
+  db.close();
+
+  let p = await project();
+  const r = cl.runClean([p], p, [`s:opencode:${ocResumed}`, `s:opencode:${ocMsgResumed}`]);
+  assert.ok(cl.binnedSessions().has(`opencode:${ocResumed}`), 'binned session starts hidden');
+  assert.ok(cl.binnedSessions().has(`opencode:${ocMsgResumed}`), 'second binned session starts hidden');
+
+  // Backdate manifest.at by 10 minutes so the resumed timestamps (+1 min after binning) are older than LIVE_MS
+  // and specifically exercise the `updatedAt > m.at` check rather than only LIVE_MS.
+  const mfPath = path.join(home, '.airecall', 'cleaned', r.id, 'manifest.json');
+  const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+  mf.at = Date.now() - 10 * 60_000;
+  fs.writeFileSync(mfPath, JSON.stringify(mf, null, 2));
+  const resumedAt = mf.at + 60_000;
+
+  const db2 = new DatabaseSync(ocDbPath);
+  db2.prepare('UPDATE session_v2 SET time_updated = ? WHERE id = ?').run(resumedAt, ocResumed);
+  db2.prepare('INSERT INTO session_message (session_id, type, seq, data, time_created) VALUES (?, ?, ?, ?, ?)').run(ocMsgResumed, 'user', 1, JSON.stringify({ text: 'back again' }), resumedAt);
+  db2.close();
+
+  const hidden = cl.binnedSessions();
+  assert.ok(!hidden.has(`opencode:${ocResumed}`), 'resumed OpenCode session is no longer hidden');
+  assert.ok(!hidden.has(`opencode:${ocMsgResumed}`), 'message-resumed OpenCode session is no longer hidden');
+  p = await project();
+  assert.ok(p.sessions.some((s) => s.tool === 'opencode' && s.id === ocResumed), 'resumed session reappears in scan');
+  assert.ok(p.sessions.some((s) => s.tool === 'opencode' && s.id === ocMsgResumed), 'message-resumed session reappears in scan');
+
+  await assert.rejects(() => cl.purgeClean(r.id), /used again after you put it in the recycle bin/);
+  assert.ok(!fs.existsSync(ocLog), 'opencode delete was NOT called for resumed conversations');
+
+  // Restore clears the stale recycle-bin entry without touching opencode.db
+  cl.undoClean(r.id);
+  await cl.purgeClean(r.id);
+  assert.ok(!fs.existsSync(ocLog));
+
+  // Also test the LIVE_MS guard independently (updated right now, even if manifest.at is ahead)
+  p = await project();
+  const rHot = cl.runClean([p], p, [`s:opencode:${ocHot}`]);
+  const hotMfPath = path.join(home, '.airecall', 'cleaned', rHot.id, 'manifest.json');
+  const hotMf = JSON.parse(fs.readFileSync(hotMfPath, 'utf8'));
+  hotMf.at = Date.now() + 60_000;
+  fs.writeFileSync(hotMfPath, JSON.stringify(hotMf, null, 2));
+  const db3 = new DatabaseSync(ocDbPath);
+  db3.prepare('UPDATE session_v2 SET time_updated = ? WHERE id = ?').run(Date.now(), ocHot);
+  db3.close();
+  await assert.rejects(() => cl.purgeClean(rHot.id), /open or was just used/);
+  assert.ok(!fs.existsSync(ocLog), 'opencode delete was NOT called for active conversation');
+  cl.undoClean(rHot.id);
+  await cl.purgeClean(rHot.id);
+});
+
+test('opencode: locked opencode.db refuses Delete for good instead of falsely marking it deleted', async () => {
+  const ocDir = path.join(home, '.local', 'share', 'opencode');
+  const ocDbPath = path.join(ocDir, 'opencode.db');
+  const ocLog = path.join(home, 'opencode-calls.log');
+  fs.rmSync(ocLog, { force: true });
+
+  const ocLocked = 'ses_01a79c031ffeoTF781ma9LOCK1';
+  const oldMs = Date.parse(old);
+  const db = new DatabaseSync(ocDbPath);
+  db.prepare('INSERT OR REPLACE INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)').run(ocLocked, app, 'Locked DB session', oldMs, oldMs);
+  db.close();
+
+  const p = await project();
+  const r = cl.runClean([p], p, [`s:opencode:${ocLocked}`]);
+
+  // Hold an EXCLUSIVE SQLite lock on opencode.db so read-only inspect throws SQLITE_BUSY
+  const lockDb = new DatabaseSync(ocDbPath);
+  lockDb.exec('BEGIN EXCLUSIVE');
+  lockDb.prepare('UPDATE session_v2 SET title = title WHERE id = ?').run(ocLocked);
+  try {
+    await assert.rejects(() => cl.purgeClean(r.id), /Could not read OpenCode's database/);
+    assert.ok(!fs.existsSync(ocLog), 'opencode CLI was not invoked while DB was locked');
+    const kept = cl.listCleans().find((c) => c.id === r.id);
+    assert.ok(kept && kept.pending === 1, 'bin entry stays intact with pending=1 instead of claiming deleted');
+    const mf = JSON.parse(fs.readFileSync(path.join(home, '.airecall', 'cleaned', r.id, 'manifest.json'), 'utf8'));
+    assert.equal(mf.ops.find((o: any) => o.kind === 'pending' && o.id === ocLocked)?.gone, undefined, 'pending op not falsely marked gone');
+  } finally {
+    lockDb.exec('ROLLBACK');
+    lockDb.close();
+  }
+
+  // Once unlocked, Delete for good succeeds cleanly
+  await cl.purgeClean(r.id);
+  assert.deepEqual(fs.readFileSync(ocLog, 'utf8').trim().split('\n'), [ocLocked]);
+  assert.equal(cl.listCleans().find((c) => c.id === r.id), undefined);
+});
+
+test('opencode: sessions in separate channel DBs (opencode-dev.db) are not offered for Delete', async () => {
+  const ocDir = path.join(home, '.local', 'share', 'opencode');
+  const devDbPath = path.join(ocDir, 'opencode-dev.db');
+  const ocDev = 'ses_01a79c031ffeoTF781ma9DEV01';
+  const oldMs = Date.parse(old);
+  const devDb = new DatabaseSync(devDbPath);
+  devDb.exec('CREATE TABLE session_v2 (id text PRIMARY KEY, directory text, title text, parent_id text, time_created integer, time_updated integer)');
+  devDb.prepare('INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)').run(ocDev, app, 'Dev channel session', oldMs, oldMs);
+  devDb.close();
+  try {
+    const p = await project();
+    const s = p.sessions.find((x) => x.tool === 'opencode' && x.id === ocDev);
+    assert.ok(s, 'dev channel session is still discovered by scan');
+    assert.equal(cl.canDeleteSession(s), false, 'separate channel DB session is not deletable via default opencode CLI');
+    const plan = cl.planClean([p], p);
+    assert.equal(plan.items.find((x) => x.key === `s:opencode:${ocDev}`), undefined, 'not offered in Clean up plan');
+    assert.ok(plan.notCleaned.some((x) => x.includes('opencode-dev.db') && /separate channel database/.test(x)), 'explains separate channel database in notCleaned');
+    assert.throws(() => cl.runClean([p], p, [`s:opencode:${ocDev}`]), /already gone/);
+
+    // Legacy 0.1.31 bin entry containing a channel-DB session: Delete for good refuses honestly instead of silently dropping it
+    const legacyId = '20261101-100000-abcdef';
+    const legacyDir = path.join(home, '.airecall', 'cleaned', legacyId);
+    fs.mkdirSync(path.join(legacyDir, 'files'), { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyDir, 'manifest.json'),
+      JSON.stringify({
+        version: 1,
+        id: legacyId,
+        path: app,
+        at: oldMs + 60_000,
+        items: [{ key: `s:opencode:${ocDev}`, label: 'Dev channel session', group: 'session' }],
+        bytes: 0,
+        ops: [{ kind: 'pending', tool: 'opencode', id: ocDev }],
+      }, null, 2),
+    );
+    await assert.rejects(() => cl.purgeClean(legacyId), /lives in opencode-dev\.db.*Restore this recycle-bin entry/);
+    assert.ok(cl.listCleans().some((c) => c.id === legacyId), 'legacy bin entry stays until restored');
+    cl.undoClean(legacyId);
+    await cl.purgeClean(legacyId);
+    assert.ok(!cl.listCleans().some((c) => c.id === legacyId), 'undone legacy entry clears cleanly');
+  } finally {
+    fs.rmSync(devDbPath, { force: true });
+  }
+});
+
+test('opencode: cwd-scoped delete retries safely in project dir with OPENCODE_DISABLE_PROJECT_CONFIG, unless repo has OpenCode config', async () => {
+  const ocDir = path.join(home, '.local', 'share', 'opencode');
+  const ocDbPath = path.join(ocDir, 'opencode.db');
+  const ocBin = path.join(bin, 'opencode');
+  const origBin = fs.readFileSync(ocBin, 'utf8');
+  const cwdLog = path.join(home, 'opencode-cwd.log');
+  fs.rmSync(cwdLog, { force: true });
+
+  const ocCwd1 = 'ses_01a79c031ffeoTF781ma9CWD01';
+  const ocCwd2 = 'ses_01a79c031ffeoTF781ma9CWD02';
+  const oldMs = Date.parse(old);
+  const db = new DatabaseSync(ocDbPath);
+  const ins = db.prepare('INSERT OR REPLACE INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)');
+  ins.run(ocCwd1, app, 'Needs cwd retry', oldMs, oldMs);
+  ins.run(ocCwd2, app, 'Repo with config', oldMs, oldMs);
+  db.close();
+
+  // Stand-in opencode that ONLY deletes when cwd === session's directory
+  fs.writeFileSync(
+    ocBin,
+    `#!${process.execPath}
+const fs = require('node:fs');
+const a = process.argv.slice(2);
+if (a.length !== 3 || a[0] !== 'session' || a[1] !== 'delete') process.exit(2);
+fs.appendFileSync(${JSON.stringify(cwdLog)}, JSON.stringify({ cwd: process.cwd(), pwd: process.env.PWD, noProj: process.env.OPENCODE_DISABLE_PROJECT_CONFIG, id: a[2] }) + '\\n');
+if (process.cwd() !== ${JSON.stringify(app)}) {
+  console.error('Session not found in current project');
+  process.exit(1);
+}
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(${JSON.stringify(ocDbPath)});
+db.prepare('DELETE FROM session_v2 WHERE id = ?').run(a[2]);
+db.close();
+`,
+    { mode: 0o755 },
+  );
+
+  try {
+    // 1) Project without .opencode / opencode.json: tries HOME first, then retries in app with OPENCODE_DISABLE_PROJECT_CONFIG=true
+    let p = await project();
+    const r1 = cl.runClean([p], p, [`s:opencode:${ocCwd1}`]);
+    await cl.purgeClean(r1.id);
+    const calls = fs.readFileSync(cwdLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(calls.length, 2, 'tried HOME first then retried in project folder');
+    assert.equal(calls[0].cwd, home);
+    assert.equal(calls[0].pwd, home);
+    assert.equal(calls[0].noProj, 'true');
+    assert.equal(calls[1].cwd, app);
+    assert.equal(calls[1].pwd, app);
+    assert.equal(calls[1].noProj, 'true');
+
+    // 2) Project WITH repo-local opencode.json: refuses to enter project dir and surfaces tool's real error
+    fs.rmSync(cwdLog, { force: true });
+    fs.writeFileSync(path.join(app, 'opencode.json'), '{}');
+    try {
+      p = await project();
+      const r2 = cl.runClean([p], p, [`s:opencode:${ocCwd2}`]);
+      await assert.rejects(() => cl.purgeClean(r2.id), /Session not found in current project/);
+      const calls2 = fs.readFileSync(cwdLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.equal(calls2.length, 1, 'never entered repo carrying opencode.json');
+      assert.equal(calls2[0].cwd, home);
+      cl.undoClean(r2.id);
+      await cl.purgeClean(r2.id);
+    } finally {
+      fs.rmSync(path.join(app, 'opencode.json'), { force: true });
+    }
+  } finally {
+    fs.writeFileSync(ocBin, origBin, { mode: 0o755 });
+  }
 });

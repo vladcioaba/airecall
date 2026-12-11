@@ -180,3 +180,23 @@ test('adapters: symlinked Claude memory dir is followed (symlinked .md inside re
   assert.equal(cop.userMessages, 0, 'symlinked events.jsonl is not read');
   assert.equal(cop.file, undefined);
 });
+
+test('Start empty (resolveNewDir): preserves trailing spaces and quotes on known projects, unquotes pasted paths', async () => {
+  const { resolveNewDir } = await import('../src/server.ts');
+  const trailing = path.join(home, 'Work', 'trailing ');
+  const quoted = path.join(home, 'Work', '"quoted"');
+  const normal = path.join(home, 'Work', 'plain');
+  for (const d of [trailing, quoted, normal]) fs.mkdirSync(d, { recursive: true });
+
+  const mk = (id: string, pth: string): any => ({ id, path: pth, name: path.basename(pth), exists: true });
+  const projects = [mk('id-space', trailing), mk('id-quote', quoted), mk('id-plain', normal)];
+
+  assert.equal(resolveNewDir({ id: 'id-space' }, projects).dir, trailing, 'trailing space preserved verbatim');
+  assert.equal(resolveNewDir({ id: 'id-quote' }, projects).dir, quoted, 'quotes in folder name preserved verbatim');
+  assert.equal(resolveNewDir({ path: `"${normal}"` }, projects).dir, normal, 'manual pasted path still unquoted');
+  assert.throws(() => resolveNewDir({ id: 'missing' }, projects), /unknown project/);
+
+  // Ensure the Start empty chooser in ui/app.js sends project id rather than raw path
+  const ui = fs.readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
+  assert.match(ui, /if \(b\.dataset\.mode === 'new'\) return launch\(\{ action: 'new', id: ho\.p\.id, tool, where \}/);
+});

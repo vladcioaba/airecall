@@ -435,3 +435,124 @@ test('dropLines closes its read fd before renaming (Windows refuses renaming ove
     (fs as any).renameSync = origRename;
   }
 });
+
+test('Windows: case-different folder paths still block shared Claude folder (twins) and unpicked sessions (needs)', () => {
+  const upperDir = path.join(home, '.claude', 'projects', 'C--Work-WinCase');
+  const lowerDir = path.join(home, '.claude', 'projects', 'c--work-wincase');
+  const s1Id = '11111111-aaaa-4aaa-8aaa-111111111111';
+  const s2Id = '22222222-bbbb-4bbb-8bbb-222222222222';
+  const f1 = w(path.join(upperDir, `${s1Id}.jsonl`), jsonl([{ type: 'user', cwd: '/w/app', sessionId: s1Id, timestamp: at(0), message: { role: 'user', content: 'one' } }]));
+  const f2 = w(path.join(upperDir, `${s2Id}.jsonl`), jsonl([{ type: 'user', cwd: '/w/app', sessionId: s2Id, timestamp: at(1), message: { role: 'user', content: 'two' } }]));
+  old(f1);
+  old(f2);
+  // On case-sensitive filesystems (Linux), ensure lowerDir also resolves as a directory for claudeDirsOf(q)
+  let createdLower = false;
+  if (!fs.existsSync(lowerDir)) {
+    fs.symlinkSync(upperDir, lowerDir);
+    createdLower = true;
+  }
+
+  const mkProj = (id: string, pth: string, sessions: any[]): any => ({
+    id,
+    path: pth,
+    name: path.basename(pth),
+    exists: true,
+    tools: ['claude'],
+    sessions,
+    memory: [],
+    instructions: [],
+    plans: [],
+    mcp: [],
+  });
+
+  const origPlat = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  try {
+    // 1) twins check: two projects whose Claude folders differ only in letter case must block h:claude-folder
+    const pA = mkProj('pA', path.join(home, 'Work', 'WinCaseA'), [{ tool: 'claude', id: s1Id, file: f1, title: 'One', userMessages: 1, assistantMessages: 0, toolCalls: 0, start: T0, end: T0 }]);
+    const pB = mkProj('pB', path.join(home, 'Work', 'WinCaseB'), [{ tool: 'claude', id: s2Id, file: path.join(lowerDir, `${s2Id}.jsonl`), title: 'Two', userMessages: 1, assistantMessages: 0, toolCalls: 0, start: T0, end: T0 }]);
+    const planTwins = cl.planClean([pA, pB], pA);
+    const cf = planTwins.items.find((x) => x.key === 'h:claude-folder')!;
+    assert.ok(cf && cf.blocked && /same folder/.test(cf.blocked), 'h:claude-folder is blocked across case-different paths on Windows');
+
+    // 2) needs check: picking h:claude-folder while leaving an unpicked session whose file differs in case/slashes must throw
+    const pSolo = mkProj('pSolo', path.join(home, 'Work', 'WinCaseSolo'), [
+      { tool: 'claude', id: s1Id, file: f1, title: 'Picked', userMessages: 1, assistantMessages: 0, toolCalls: 0, start: T0, end: T0 },
+      { tool: 'claude', id: s2Id, file: path.join(lowerDir, `${s2Id}.jsonl`).replaceAll('\\', '/'), title: 'Unpicked', userMessages: 1, assistantMessages: 0, toolCalls: 0, start: T0, end: T0 },
+    ]);
+    assert.throws(() => cl.runClean([pSolo], pSolo, [`s:claude:${s1Id}`, 'h:claude-folder']), /still holds the session "Unpicked"/);
+  } finally {
+    Object.defineProperty(process, 'platform', origPlat);
+    if (createdLower) fs.rmSync(lowerDir, { force: true });
+  }
+});
+
+test('failed clean-up rollback removes aborted backup dir and warns honestly if it cannot be cleared', async () => {
+  const rbProj = path.join(home, 'Work', 'RollbackApp');
+  fs.mkdirSync(rbProj, { recursive: true });
+  const R1 = '33333333-cccc-4ccc-8ccc-333333333333';
+  const R2 = '44444444-dddd-4ddd-8ddd-444444444444';
+  const f1 = w(path.join(home, '.claude', 'projects', enc(rbProj), `${R1}.jsonl`), jsonl([{ type: 'user', cwd: rbProj, sessionId: R1, timestamp: at(0), message: { role: 'user', content: 'first' } }]));
+  const f2 = w(path.join(home, '.claude', 'projects', enc(rbProj), `${R2}.jsonl`), jsonl([{ type: 'user', cwd: rbProj, sessionId: R2, timestamp: at(1), message: { role: 'user', content: 'second' } }]));
+  old(f1);
+  old(f2);
+
+  const { scan, p } = await find(rbProj);
+  assert.ok(p);
+  const cleanedRoot = path.join(home, '.airecall', 'cleaned');
+  const beforeIds = new Set(fs.existsSync(cleanedRoot) ? fs.readdirSync(cleanedRoot) : []);
+
+  // Case A: 2nd file move fails -> rollback puts 1st file back AND removes the aborted backup dir
+  const origRename = fs.renameSync;
+  let f2Failed = false;
+  (fs as any).renameSync = (from: fs.PathLike, to: fs.PathLike) => {
+    if (typeof from === 'string' && path.resolve(from) === path.resolve(f2)) {
+      f2Failed = true;
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    }
+    return origRename(from, to);
+  };
+  try {
+    assert.throws(() => cl.runClean(scan.projects, p, [`s:claude:${R1}`, `s:claude:${R2}`]), /Clean up stopped and everything was put back:.*ENOSPC/);
+  } finally {
+    (fs as any).renameSync = origRename;
+  }
+  assert.ok(f2Failed);
+  assert.ok(has(f1) && has(f2), 'both session files are back in place');
+  const afterA = fs.existsSync(cleanedRoot) ? fs.readdirSync(cleanedRoot) : [];
+  assert.deepEqual(afterA.filter((x) => !beforeIds.has(x)), [], 'aborted backup dir was deleted');
+  assert.ok(!cl.binnedSessions().has(`claude:${R1}`), 'aborted session is not left hidden');
+
+  // Case B: 2nd file move fails AND neither removing the backup dir nor updating manifest.json succeeds
+  const origRm = fs.rmSync;
+  let blockedManifest = false;
+  (fs as any).renameSync = (from: fs.PathLike, to: fs.PathLike) => {
+    if (typeof from === 'string' && path.resolve(from) === path.resolve(f2)) {
+      blockedManifest = true;
+      throw Object.assign(new Error('EACCES: locked'), { code: 'EACCES' });
+    }
+    if (blockedManifest && typeof to === 'string' && path.basename(to) === 'manifest.json') {
+      throw Object.assign(new Error('ENOSPC: cannot update manifest'), { code: 'ENOSPC' });
+    }
+    return origRename(from, to);
+  };
+  (fs as any).rmSync = (target: fs.PathLike, opts?: any) => {
+    if (blockedManifest && typeof target === 'string' && target.startsWith(cleanedRoot + path.sep)) {
+      throw Object.assign(new Error('EBUSY: dir locked'), { code: 'EBUSY' });
+    }
+    return origRm(target, opts);
+  };
+  try {
+    assert.throws(
+      () => cl.runClean(scan.projects, p, [`s:claude:${R1}`, `s:claude:${R2}`]),
+      (e: any) => /could not be cleared \(Restore it in the recycle bin\)/.test(e.message) && !/everything was put back/.test(e.message),
+    );
+  } finally {
+    (fs as any).renameSync = origRename;
+    (fs as any).rmSync = origRm;
+    // Clean up the intentionally stuck test backup dir
+    for (const d of fs.existsSync(cleanedRoot) ? fs.readdirSync(cleanedRoot) : []) {
+      if (!beforeIds.has(d)) fs.rmSync(path.join(cleanedRoot, d), { recursive: true, force: true });
+    }
+  }
+});
