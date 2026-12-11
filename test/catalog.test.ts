@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 const { TOOLS, TOOL_IDS, startArgv, windowsLine, HANDOFF_PROMPT } = await import('../src/tools.ts');
-const { writeHandoff } = await import('../src/handoff.ts');
+const { buildHandoff, writeHandoff } = await import('../src/handoff.ts');
 const { resumeArgv } = await import('../src/resume.ts');
 
 test('catalog: every shipped entry loaded, commands are plain words', () => {
@@ -53,4 +53,35 @@ test('handoff: writes .airecall/HANDOFF.md + .gitignore, refuses a symlinked .ai
   fs.symlinkSync(target, path.join(other, '.airecall'));
   assert.throws(() => writeHandoff(other, 'x'), /not a plain folder/);
   assert.deepEqual(fs.readdirSync(target), []);
+});
+
+test('buildHandoff: respects include options and works with zero sessions', () => {
+  const proj: any = {
+    id: 'demo-1', name: 'Demo', path: '/tmp/demo', exists: true, tools: ['claude'],
+    lastActive: Date.now(), firstSeen: Date.now(),
+    sessions: [
+      { tool: 'claude', id: 's1', title: 'First task', lastPrompt: 'fix bug', lastReply: 'Fixed it.' },
+      { tool: 'codex', id: 's2', title: 'Second task' },
+    ],
+    memory: [{ tool: 'claude', name: 'arch', type: 'project', description: 'Use SQLite', content: 'Use SQLite', path: '/m/arch.md' }],
+    prompts: [{ ts: Date.now(), tool: 'claude', text: 'refactor the parser cleanly' }],
+    plans: [{ tool: 'copilot-cli', path: '/p/plan.md', content: '1. Ship it' }],
+    todos: [{ status: 'open', title: 'Add tests' }],
+    instructions: [{ name: 'CLAUDE.md', path: '/tmp/demo/CLAUDE.md', size: 10, mtime: 0 }],
+    totals: { sessions: 2, inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0 },
+  };
+  const full = buildHandoff(proj, proj.sessions[0], 'codex');
+  for (const h of ['## Where it left off', '## Recent requests', '## Plans and open todos', '## Project memory', '## Other sessions', '## Agent instruction files']) assert.ok(full.includes(h), `full includes ${h}`);
+
+  const memOnly = buildHandoff(proj, proj.sessions[0], 'codex', { session: false, prompts: true, plans: false, memory: true, others: false, instructions: false });
+  assert.ok(!memOnly.includes('## Where it left off'));
+  assert.ok(memOnly.includes('## Recent requests'));
+  assert.ok(memOnly.includes('## Project memory'));
+  assert.ok(!memOnly.includes('## Plans and open todos'));
+  assert.ok(!memOnly.includes('## Other sessions'));
+  assert.ok(!memOnly.includes('## Agent instruction files'));
+
+  const noSess = buildHandoff({ ...proj, sessions: [] }, undefined, 'codex', { session: false, prompts: true, memory: true, plans: false, others: false, instructions: true });
+  assert.ok(!noSess.includes('## Where it left off'));
+  assert.ok(noSess.includes('Use SQLite') && noSess.includes('CLAUDE.md'));
 });

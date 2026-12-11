@@ -27,6 +27,7 @@ export const R = {
   qwen: () => process.env.QWEN_HOME || path.join(HOME, '.qwen'),
   kimi: () => process.env.KIMI_CODE_HOME || path.join(HOME, '.kimi-code'),
   agy: () => path.join(HOME, '.gemini', 'antigravity-cli'),
+  opencode: () => path.join(process.env.XDG_DATA_HOME || path.join(HOME, '.local', 'share'), 'opencode'),
 };
 
 /** Agent folders and files a project can hold. Folders are ticked by default, files (usually part of the project) are not. */
@@ -157,7 +158,7 @@ function jsonLines(file: string): { line: string; o: any }[] {
 
 /** Paths that are files of tools in your home folder and must never be offered as a project's own agent folder. */
 export function homeToolRoots(): string[] {
-  return [R.claude(), R.codex(), R.copilot(), ...R.gemini(), R.qwen(), R.kimi(), path.join(HOME, '.airecall'), path.join(HOME, '.agents')].map((x) => path.resolve(x));
+  return [R.claude(), R.codex(), R.copilot(), ...R.gemini(), R.qwen(), R.kimi(), R.opencode(), path.join(HOME, '.airecall'), path.join(HOME, '.agents')].map((x) => path.resolve(x));
 }
 
 /** Where the tools keep their sessions: the only places a conversation may be put back to. */
@@ -252,15 +253,29 @@ export function cleanableTools(): string[] {
 }
 
 /**
- * Tools that keep a conversation in indexes only they can edit (Antigravity CLI: a SQLite index and a
- * binary cache). Clean up puts their conversations in the recycle bin without touching them (AI Recall
- * just stops listing them); "Delete for good" asks the tool itself to delete them, and that step can't
- * be undone. `files`: the conversation's own files, to show and to check it is gone.
+ * Tools that keep conversations in databases/indexes only they should edit (Antigravity CLI, OpenCode).
+ * Clean up puts their conversations in the recycle bin without touching them (AI Recall just stops
+ * listing them); "Delete for good" asks the tool itself to delete them, and that step can't be undone.
+ * `files`: per-session files on disk (empty when every session lives in a shared DB, `sharedDb: true`).
  */
-export const BY_TOOL: Record<string, { files: (id: string) => string[]; argv: (ids: string[]) => string[]; present: (ids: string[]) => Set<string> }> = {
+export const BY_TOOL: Record<
+  string,
+  {
+    cmd: string;
+    files: (id: string) => string[];
+    argv: (ids: string[]) => string[];
+    batch?: number;
+    idRe: RegExp;
+    sharedDb?: boolean;
+    present: (ids: string[]) => Set<string>;
+  }
+> = {
   antigravity: {
+    cmd: 'agy',
     files: (id) => [path.join(R.agy(), 'conversations', `${id}.db`), path.join(R.agy(), 'brain', id), path.join(R.agy(), 'annotations', `${id}.pbtxt`)],
     argv: (ids) => ['agy', 'conversations', 'clean', '--yes', ...ids],
+    batch: 50,
+    idRe: /^[0-9a-f-]{8,64}$/i,
     // still known to agy: any of its files, or its row in conversation_summaries.db
     present: (ids) => {
       const root = R.agy();
@@ -281,6 +296,41 @@ export const BY_TOOL: Record<string, { files: (id: string) => string[]; argv: (i
         } catch {
           /* locked or a schema we don't know: go by the files */
         }
+      return out;
+    },
+  },
+  opencode: {
+    cmd: 'opencode',
+    files: () => [],
+    argv: ([id]) => ['opencode', 'session', 'delete', id!],
+    batch: 1,
+    idRe: /^[A-Za-z0-9][A-Za-z0-9_-]{3,80}$/,
+    sharedDb: true,
+    // still present in OpenCode's opencode*.db (session_v2 or legacy session table)
+    present: (ids) => {
+      const out = new Set<string>();
+      const dir = R.opencode();
+      for (const name of safeList(dir)) {
+        if (!/^opencode(-[A-Za-z0-9._-]+)?\.db$/.test(name)) continue;
+        const db = path.join(dir, name);
+        if (!fs.lstatSync(db, { throwIfNoEntry: false })?.isFile()) continue;
+        try {
+          const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+          const d = new DatabaseSync(db, { readOnly: true });
+          try {
+            d.exec('PRAGMA query_only = ON');
+            const tables = new Set((d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
+            const table = tables.has('session_v2') ? 'session_v2' : tables.has('session') ? 'session' : undefined;
+            if (!table) continue;
+            const q = d.prepare(`SELECT 1 AS x FROM ${table} WHERE id = ? LIMIT 1`);
+            for (const id of ids) if (!out.has(id) && q.get(id)) out.add(id);
+          } finally {
+            d.close();
+          }
+        } catch {
+          /* locked or a schema we don't know */
+        }
+      }
       return out;
     },
   },
@@ -379,7 +429,13 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
   // a Claude Code folder that is a link (synced elsewhere): removing the link hides it, the files stay where it points
   const claudeDirs = claudeDirsOf(p);
   const linkMode = claudeDirs.length > 0 && claudeDirs.every(isLink);
-  const inLink = (s: Session) => linkMode && s.tool === 'claude' && !!s.file && !s.archived && claudeDirs.includes(path.dirname(path.resolve(s.file)));
+  const inLink = (s: Session) => linkMode && s.tool === 'claude' && !!s.file && !s.archived && claudeDirs.some((d) => pathEq(d, path.dirname(path.resolve(s.file!))));
+  // check once per tool which BY_TOOL sessions are still present in that tool's DB/index
+  const byToolPresent = new Map<string, Set<string>>();
+  for (const tool of Object.keys(BY_TOOL)) {
+    const ids = p.sessions.filter((s) => s.tool === tool && !s.archived && validSessionId(s.id)).map((s) => s.id);
+    if (ids.length) byToolPresent.set(tool, BY_TOOL[tool]!.present(ids));
+  }
   for (const s of p.sessions) {
     if (!validSessionId(s.id)) continue;
     const byTool = BY_TOOL[s.tool];
@@ -388,8 +444,12 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       continue;
     }
     const files = byTool ? byTool.files(s.id).filter(exists) : sessionFiles(s).files;
-    // the transcript itself, not its folders (those change whenever anything inside is touched)
-    const mtime = s.file && !s.archived ? (fs.statSync(s.file, { throwIfNoEntry: false })?.mtimeMs ?? 0) : 0;
+    const stillThere = byTool ? !!byToolPresent.get(s.tool)?.has(s.id) : files.length > 0;
+    // the transcript itself, not its folders (those change whenever anything inside is touched);
+    // for shared-DB tools (OpenCode) use the session's own last-updated time, not the shared DB mtime
+    const mtime = byTool
+      ? (!s.archived && stillThere ? (s.end ?? 0) : 0)
+      : s.file && !s.archived ? (fs.statSync(s.file, { throwIfNoEntry: false })?.mtimeMs ?? 0) : 0;
     const isLive = !!s.running || (!s.archived && now - mtime < LIVE_MS);
     if (isLive) live.add(s.tool);
     items.push({
@@ -398,7 +458,7 @@ export function planClean(projects: Project[], p: Project): CleanPlan {
       tool: s.tool,
       label: s.title ?? s.id,
       sub: s.archived && s.archive ? `Archived (a copy is in ${tildify(s.archive)}, it stays there): removes AI Recall's record of it`
-        : s.archived || !files.length ? `${label(s.tool)} already deleted this transcript: removes AI Recall's record of it`
+        : s.archived || !stillThere ? `${label(s.tool)} already deleted this transcript: removes AI Recall's record of it`
         : byTool ? `Stays in ${label(s.tool)} until you delete it for good in the recycle bin; then ${label(s.tool)} deletes it itself`
         : inLink(s) ? `In a synced folder (a link to ${tildify(realOr(path.dirname(s.file!)))}): unticked, the file stays there when the link goes; ticked, it goes to the recycle bin`
         : s.lastPrompt ?? s.firstPrompt,
@@ -977,20 +1037,26 @@ async function purgeCleanUnlocked(id: string): Promise<CleanRecord> {
     const waiting = m.ops.filter((o): o is Extract<Op, { kind: 'pending' }> => o.kind === 'pending' && !o.gone);
     for (const tool of new Set(waiting.map((o) => o.tool))) {
       const spec = BY_TOOL[tool];
-      const mine = waiting.filter((o) => o.tool === tool && validSessionId(o.id) && /^[0-9a-f-]{8,64}$/i.test(o.id));
+      const mine = spec ? waiting.filter((o) => o.tool === tool && validSessionId(o.id) && spec.idRe.test(o.id)) : [];
       if (!spec || !mine.length) continue;
       const name = TOOLS[tool]?.label ?? tool;
       const ids = mine.map((o) => o.id);
       const there = spec.present(ids);
       if (there.size) {
-        const cmd = spec.argv([])[0]!;
-        if (!onPath(cmd)) throw new Error(`${name} has to delete its conversations itself, and ${cmd} is not on PATH here. Nothing was deleted.`);
+        if (!onPath(spec.cmd)) throw new Error(`${name} has to delete its conversations itself, and ${spec.cmd} is not on PATH here. Nothing was deleted.`);
         const list = ids.filter((x) => there.has(x));
-        for (let i = 0; i < list.length; i += 50) await runTool(spec.argv(list.slice(i, i + 50))); // 50 ids stay under Windows' 8191-character command line
+        const step = spec.batch ?? 50; // 50 ids stay under Windows' 8191-character command line; 1 for single-id tools
+        try {
+          for (let i = 0; i < list.length; i += step) await runTool(spec.argv(list.slice(i, i + step)));
+        } finally {
+          const left = spec.present(ids);
+          for (const o of mine) if (!left.has(o.id)) o.gone = Date.now();
+          writeManifest(dir, m);
+        }
+      } else {
+        for (const o of mine) o.gone = Date.now();
+        writeManifest(dir, m);
       }
-      const left = there.size ? spec.present(ids) : there;
-      for (const o of mine) if (!left.has(o.id)) o.gone = Date.now();
-      writeManifest(dir, m);
       const kept = mine.filter((o) => !o.gone).length;
       if (kept) throw new Error(`${name} kept ${kept} conversation${kept === 1 ? '' : 's'}: ${kept === 1 ? 'it is' : 'they are'} probably open in ${name}. Close ${kept === 1 ? 'it' : 'them'} there and try again. Nothing else was deleted.`);
     }

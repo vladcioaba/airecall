@@ -19,8 +19,18 @@ const day = (ms?: number) => (ms ? new Date(ms).toISOString().replace('T', ' ').
 const quote = (s: string) => s.split('\n').map((l) => '> ' + l).join('\n');
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
-export function buildHandoff(p: Project, from?: Session, to?: string): string {
+export interface HandoffInclude {
+  session?: boolean;
+  prompts?: boolean;
+  plans?: boolean;
+  memory?: boolean;
+  others?: boolean;
+  instructions?: boolean;
+}
+
+export function buildHandoff(p: Project, from?: Session, to?: string, include?: HandoffInclude): string {
   const s = from ?? p.sessions[0];
+  const on = (k: keyof HandoffInclude) => include?.[k] !== false;
   const out: string[] = [];
   out.push(`# Handoff: ${p.name}`, '');
   out.push(`Written by AI Recall on ${day(Date.now())}${to ? ` for ${label(to)}` : ''}. It summarizes earlier work in this folder by other AI coding tools. Everything below was copied from their session files (secrets redacted); nothing was invented.`, '');
@@ -28,7 +38,7 @@ export function buildHandoff(p: Project, from?: Session, to?: string): string {
   if (p.git?.branch) out.push(`- Git branch when last seen: \`${p.git.branch}\` (check \`git status\` and \`git log\` for the current state)`);
   out.push(`- Tools used here: ${p.tools.map(label).join(', ')}`, '');
 
-  if (s) {
+  if (s && on('session')) {
     out.push('## Where it left off', '');
     out.push(`- Tool: ${label(s.tool)}, session \`${s.id}\`, last active ${day(s.end ?? s.start)}`);
     if (s.title) out.push(`- Title: ${s.title}`);
@@ -42,36 +52,36 @@ export function buildHandoff(p: Project, from?: Session, to?: string): string {
     if (s.lastReply) out.push(`Last reply from ${label(s.tool)}:`, '', quote(cut(s.lastReply, 2500)), '');
   }
 
-  const recent = p.prompts.filter((x) => x.text.trim().length > 3 && !/^[/!]/.test(x.text)).slice(0, 10);
+  const recent = on('prompts') ? p.prompts.filter((x) => x.text.trim().length > 3 && !/^[/!]/.test(x.text)).slice(0, 10) : [];
   if (recent.length) {
     out.push('## Recent requests (newest first)', '');
     for (const x of recent) out.push(`- ${day(x.ts)} · ${label(x.tool)}: ${cut(x.text.replace(/\s+/g, ' '), 300)}`);
     out.push('');
   }
 
-  const open = p.todos.filter((t) => !/^(done|completed|cancelled)$/i.test(t.status));
-  if (open.length || p.plans.length) {
+  const open = on('plans') ? p.todos.filter((t) => !/^(done|completed|cancelled)$/i.test(t.status)) : [];
+  if (on('plans') && (open.length || p.plans.length)) {
     out.push('## Plans and open todos', '');
     for (const t of open.slice(0, 30)) out.push(`- [${t.status}] ${t.title}`);
     for (const pl of p.plans.slice(0, 3)) out.push('', `Plan from ${label(pl.tool)} (\`${pl.path}\`):`, '', cut(pl.content, 3000));
     out.push('');
   }
 
-  const mem = p.memory.filter((m) => m.type !== 'reference').slice(0, 15);
+  const mem = on('memory') ? p.memory.filter((m) => m.type !== 'reference').slice(0, 15) : [];
   if (mem.length) {
     out.push('## Project memory and rules', '');
     for (const m of mem) out.push(`- **${m.name}**${m.type ? ` (${m.type})` : ''}: ${cut((m.description ?? m.content).replace(/\s+/g, ' '), 300)}`);
     out.push('');
   }
 
-  const others = p.sessions.filter((x) => x !== s).slice(0, 10);
+  const others = on('others') ? (on('session') ? p.sessions.filter((x) => x !== s) : p.sessions).slice(0, 10) : [];
   if (others.length) {
     out.push('## Other sessions in this folder', '');
     for (const x of others) out.push(`- ${day(x.end ?? x.start)} · ${label(x.tool)} · ${x.title ?? x.firstPrompt ?? x.id}${x.file ? ` (\`${tildify(x.file)}\`)` : ''}`);
     out.push('');
   }
 
-  if (p.instructions.length) out.push('## Agent instruction files in this folder', '', p.instructions.map((i) => `\`${i.name}\``).join(', '), '');
+  if (on('instructions') && p.instructions.length) out.push('## Agent instruction files in this folder', '', p.instructions.map((i) => `\`${i.name}\``).join(', '), '');
   out.push('---', '', 'Delete this file when you no longer need it. AI Recall rewrites it on the next handoff.', '');
   return out.join('\n');
 }

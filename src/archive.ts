@@ -367,7 +367,7 @@ export function archiveSessions(projects: Project[], p: Project, keys: string[],
         continue;
       }
       const byTool = BY_TOOL[s.tool];
-      if (!OWN_FILES.has(s.tool) && !byTool) {
+      if (!OWN_FILES.has(s.tool) && (!byTool || byTool.sharedDb)) {
         res.skipped.push(`${it.label}: kept in ${LABEL(s.tool)}'s own database, which AI Recall doesn't copy`);
         continue;
       }
@@ -408,7 +408,7 @@ export function archiveFromBin(id: string, prompts?: Prompt[]): Promise<ArchiveR
     for (const c of bin.sessions) {
       if (c.saved) continue;
       if (!c.files.length) {
-        res.skipped.push(`${c.label}: no files left to copy`);
+        res.skipped.push(BY_TOOL[c.tool]?.sharedDb ? `${c.label}: kept in ${LABEL(c.tool)}'s own database, which AI Recall doesn't copy` : `${c.label}: no files left to copy`);
         continue;
       }
       res.items.push(await archiveOne(root, { name: path.basename(bin.path) || bin.path, path: bin.path }, { tool: c.tool as Session['tool'], id: c.id, title: c.label === c.id ? undefined : c.label }, c.files, 'bin', prompts));

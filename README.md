@@ -40,7 +40,7 @@ Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal 
   You see a preview first; everything replaced is kept in `~/.airecall/moved/` and **Undo** puts it back.
   Open sessions are refused. Other tools' sessions stay where they are.
 - **Clean up…** deletes what you pick: a project's sessions (all or some, Claude Code, Codex, Copilot CLI,
-  Gemini CLI, Antigravity CLI, Qwen Code, Kimi), its agent folders and files (`.claude/`, `.codex/`, `.gemini/`…; `CLAUDE.md`
+  Gemini CLI, Antigravity CLI, OpenCode, Qwen Code, Kimi), its agent folders and files (`.claude/`, `.codex/`, `.gemini/`…; `CLAUDE.md`
   and other instruction files only if you tick them), and what the tools keep about the folder in your home
   folder: Claude Code's project folder and memory, its `~/.claude.json` entry, its lines in Claude Code's
   prompt history, Codex's trust entry, Gemini CLI's project folder. The project's own files are never
@@ -49,9 +49,9 @@ Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal 
   project folder alone. Each session row also has its own **Delete**.
 - **Recycle bin** (the bin button under the title, or `b`; `airecall bin`): everything you delete goes
   here first (`~/.airecall/cleaned/`). **Restore** puts it back; **Delete for good** (or **Empty recycle
-  bin**) is the only step that can't be undone. Antigravity CLI keeps conversations in indexes only it can
-  edit, so in the bin they are just hidden, untouched; Delete for good has `agy conversations clean`
-  delete them (it skips a conversation open in agy, which then stays in the bin). Delete for good warns
+  bin**) is the only step that can't be undone. Antigravity CLI and OpenCode keep conversations in databases
+  only they should edit, so in the bin they are just hidden, untouched; Delete for good has `agy conversations
+  clean` or `opencode session delete` delete them (skipping a conversation still open there, which stays in the bin). Delete for good warns
   how many conversations it would lose; **Save conversations** copies them to the archive first.
 - **Archive** (the archive button, or `a`; `airecall archive`): keep conversations outside the AI tools,
   readable and ready to put back. **⋯ → Archive conversations…** takes a project's conversations out of
@@ -347,7 +347,8 @@ everything it reads as hostile:
   your home folder is never offered its `.claude` etc. (those are the tools' own folders). Prompt-history
   files are rewritten in one swap, carrying over lines a tool appends meanwhile. Only **Delete for good**
   in the recycle bin (two clicks) or `airecall clean --purge <id>` deletes for good; for Antigravity CLI
-  that runs `agy conversations clean --yes <id>…` (fixed words and checked ids, no shell).
+  and OpenCode that runs `agy conversations clean --yes <id>…` or `opencode session delete <id>` (fixed
+  words and checked ids, no shell).
 - **Archive:** a copy is checked byte for byte before a conversation leaves its tool. Archive folders are
   private (0700) and never inside a tool's own folder (the tool would read the copies as sessions). Put
   back reads `meta.json` as untrusted: it only writes inside the tools' own folders, only from the archive's

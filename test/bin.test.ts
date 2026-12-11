@@ -201,3 +201,72 @@ test('index: only known, checked fields are stored (a new field with prompt text
   assert.equal(e.session.tokens.input, 5);
   assert.ok(!raw.includes('secret'), 'unknown and prompt fields dropped');
 });
+
+test('opencode: delete hides closed sessions (blocking recently active ones), Restore brings them back, Delete for good runs opencode session delete one by one', async () => {
+  const ocDir = path.join(home, '.local', 'share', 'opencode');
+  fs.mkdirSync(ocDir, { recursive: true });
+  const ocDbPath = path.join(ocDir, 'opencode.db');
+  const ocDb = new DatabaseSync(ocDbPath);
+  ocDb.exec('CREATE TABLE session_v2 (id text PRIMARY KEY, directory text, title text, parent_id text, time_created integer, time_updated integer)');
+  const ocOld1 = 'ses_01a79c031ffeoTF781ma9DAYi1';
+  const ocOld2 = 'ses_01a79c031ffeoTF781ma9DAYi2';
+  const ocLive = 'ses_01a79c031ffeoTF781ma9LIVE0';
+  const oldMs = Date.parse(old);
+  const nowMs = Date.now();
+  const ins = ocDb.prepare('INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)');
+  ins.run(ocOld1, app, 'Old OpenCode 1', oldMs, oldMs);
+  ins.run(ocOld2, app, 'Old OpenCode 2', oldMs, oldMs);
+  ins.run(ocLive, app, 'Active OpenCode', nowMs, nowMs);
+  ocDb.close();
+
+  const ocLog = path.join(home, 'opencode-calls.log');
+  fs.writeFileSync(
+    path.join(bin, 'opencode'),
+    `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const a = process.argv.slice(2);
+if (a.length !== 3 || a[0] !== 'session' || a[1] !== 'delete') process.exit(2);
+fs.appendFileSync(${JSON.stringify(ocLog)}, a[2] + '\\n');
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(${JSON.stringify(ocDbPath)});
+db.prepare('DELETE FROM session_v2 WHERE id = ?').run(a[2]);
+db.close();
+`,
+    { mode: 0o755 },
+  );
+
+  let p = await project();
+  const ocSessions = p.sessions.filter((s) => s.tool === 'opencode').map((s) => s.id).sort();
+  assert.deepEqual(ocSessions, [ocOld1, ocOld2, ocLive]);
+
+  const plan = cl.planClean([p], p);
+  const byKey = new Map(plan.items.map((x) => [x.key, x]));
+  assert.ok(byKey.get(`s:opencode:${ocOld1}`)?.on, 'old OpenCode session is cleanable even though opencode.db was just written');
+  assert.match(byKey.get(`s:opencode:${ocOld1}`)?.sub ?? '', /OpenCode deletes it itself/);
+  assert.ok(byKey.get(`s:opencode:${ocOld2}`)?.on);
+  assert.match(byKey.get(`s:opencode:${ocLive}`)?.blocked ?? '', /close it first/, 'active OpenCode session is blocked');
+  assert.ok(!plan.notCleaned.some((x) => /OpenCode:.*own database/.test(x)));
+
+  const ar = await import('../src/archive.ts');
+  const skippedArch = await ar.archiveSessions([p], p, [`s:opencode:${ocOld1}`], { remove: false });
+  assert.equal(skippedArch.items.length, 0);
+  assert.match(skippedArch.skipped[0] ?? '', /OpenCode's own database/);
+
+  const r = cl.runClean([p], p, [`s:opencode:${ocOld1}`, `s:opencode:${ocOld2}`]);
+  assert.equal(r.pending, 2);
+  p = await project();
+  assert.deepEqual(p.sessions.filter((s) => s.tool === 'opencode').map((s) => s.id), [ocLive], 'binned OpenCode sessions hidden');
+
+  cl.undoClean(r.id);
+  p = await project();
+  assert.equal(p.sessions.filter((s) => s.tool === 'opencode').length, 3, 'restored from recycle bin');
+  await cl.purgeClean(r.id); // restored: opencode CLI not called
+  assert.ok(!fs.existsSync(ocLog));
+
+  const r2 = cl.runClean([p], p, [`s:opencode:${ocOld1}`, `s:opencode:${ocOld2}`]);
+  await cl.purgeClean(r2.id);
+  assert.deepEqual(fs.readFileSync(ocLog, 'utf8').trim().split('\n'), [ocOld1, ocOld2], 'deleted one id per call via opencode session delete');
+  const checkDb = new DatabaseSync(ocDbPath, { readOnly: true });
+  assert.deepEqual((checkDb.prepare('SELECT id FROM session_v2 ORDER BY id').all() as { id: string }[]).map((x) => x.id), [ocLive], 'only active session remains in opencode.db');
+  checkDb.close();
+});

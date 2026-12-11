@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import type { Contribution, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
-import { HOME, addDaily, dict, join, num, oneLine, readdir, redact, safeKey, str, text, Turns } from '../util.ts';
+import { HOME, addDaily, dict, join, num, oneLine, readdir, redact, safeKey, str, text, toMs, Turns } from '../util.ts';
 
 const DATA = join(process.env.XDG_DATA_HOME || join(HOME, '.local', 'share'), 'opencode');
 
@@ -53,8 +53,8 @@ async function readDb(file: string): Promise<Contribution[]> {
       const dir = str(r.directory);
       if (!dir || !validSessionId(r.id)) continue;
       const s: Session = { tool: 'opencode', id: r.id, file, userMessages: 0, assistantMessages: 0, toolCalls: 0, topTools: dict(), usageDaily: dict() };
-      s.start = num(r.time_created) || undefined;
-      s.end = num(r.time_updated) || s.start;
+      s.start = toMs(num(r.time_created) || undefined);
+      s.end = toMs(num(r.time_updated) || undefined) ?? s.start;
       s.title = text(r.title);
       let model: string | undefined;
       try {

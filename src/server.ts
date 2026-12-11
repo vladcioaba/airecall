@@ -241,9 +241,17 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           if (!project || !project.exists) throw new HttpError(404, 'unknown project');
           const from = body.sessionId === undefined ? undefined : project.sessions.find((x) => x.id === body.sessionId);
           if (body.sessionId !== undefined && !from) throw new HttpError(400, 'bad session');
+          const inc = body.include && typeof body.include === 'object' ? {
+            session: body.include.session !== false,
+            prompts: body.include.prompts !== false,
+            plans: body.include.plans !== false,
+            memory: body.include.memory !== false,
+            others: body.include.others !== false,
+            instructions: body.include.instructions !== false,
+          } : undefined;
           dir = project.path;
           try {
-            writeHandoff(dir, buildHandoff(project, from, body.tool));
+            writeHandoff(dir, buildHandoff(project, from, body.tool, inc));
           } catch (e) {
             throw new HttpError(400, `could not write the handoff file: ${(e as Error).message}`);
           }

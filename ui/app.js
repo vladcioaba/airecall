@@ -1023,21 +1023,24 @@ function resumeButtons(p) {
       : `<button class="btn primary" data-act="copy-resume" ${projectResume(p) ? '' : 'disabled'} title="cd into folder and resume the latest ${esc(TOOL_LABEL[per[0]?.tool ?? 'claude'] ?? '')} session">Copy resume cmd</button>`;
   const second = per.length > 1
     ? menu('', 'Resume in new window', `Pick which tool to resume in a new ${term} window`, toolRows(per, () => 'data-act="open" data-app="terminal"'))
-    : `<button class="btn" data-act="open" data-app="terminal" data-session="${esc(per[0]?.id ?? '')}" title="${per[0] ? `Open a new ${term} window and resume the latest session there` : `Open a new ${term} window here and start a new session`}">${per[0] ? 'Resume in new window' : 'Start in new window'}</button>`;
+    : per[0]
+      ? `<button class="btn" data-act="open" data-app="terminal" data-session="${esc(per[0].id)}" title="Open a new ${term} window and resume the latest session there">Resume in new window</button>`
+      : `<button class="btn" data-act="handoff" title="Start a new session in this folder (with a resume prompt or empty)">Start new session…</button>`;
   return first + '\n        ' + second;
 }
-/** Continue in ▾: write the handoff file, then start the tool picked here (a new window; pick mode can also run it here). */
+/** Continue in ▾ / Start in ▾: pick any installed CLI (same or different), then choose what to include in a resume prompt or start empty. */
 function continueMenu(p) {
   const from = p.sessions[0];
+  const hasContext = !!(p.sessions.length || p.prompts?.length || p.memory?.length || p.plans?.length || p.todos?.length || p.instructions?.length);
   const { ready } = startTools();
   const row = (t) => `<div class="menu-row">
-            <button class="menu-item" role="menuitem" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="window" title="Start ${esc(t.label)} in a new ${esc(termLabel())} window${t.canPrompt ? '' : '. Once it opens, type: read .airecall/HANDOFF.md'}"><span class="mi-main"><span class="badge ${esc(t.id)}">${esc(t.short)}</span> ${esc(t.label)}</span>${t.canPrompt ? '' : '<span class="muted small">type the prompt</span>'}</button>
-            ${state.pick ? `<button class="menu-item mi-here" role="menuitem" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="here" title="Run it in the terminal you started airecall from">here</button>` : ''}
+            <button class="menu-item" role="menuitem" data-act="ho-pick" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="window" title="Start a new ${esc(t.label)} session in a new ${esc(termLabel())} window (choose resume prompt or empty)"><span class="mi-main"><span class="badge ${esc(t.id)}">${esc(t.short)}</span> ${esc(t.label)}</span></button>
+            ${state.pick ? `<button class="menu-item mi-here" role="menuitem" data-act="ho-pick" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="here" title="Run it in the terminal you started airecall from">here</button>` : ''}
           </div>`;
   return `<div class="menu">
-          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" ${p.sessions.length ? '' : 'disabled'} title="Write a handoff summary (.airecall/HANDOFF.md, git-ignored) and continue this work in another AI tool">Continue in ▾</button>
+          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="Start a new session in any installed AI coding CLI (with a resume prompt or empty)">${hasContext ? 'Continue in ▾' : 'Start in ▾'}</button>
           <div class="menu-list" role="menu" hidden>
-            <div class="menu-note muted small">Writes .airecall/HANDOFF.md${from ? ` from ${esc(TOOL_LABEL[from.tool] ?? from.tool)}’s latest session` : ''}, then starts:</div>
+            <div class="menu-note muted small">Choose a CLI (then pick what to include, or start empty):</div>
             ${ready.map(row).join('') || '<div class="menu-note muted small">No AI coding CLI found on PATH.</div>'}
             <button class="menu-item" role="menuitem" data-act="discover"><span class="muted">More tools…</span></button>
           </div>
@@ -1163,8 +1166,8 @@ $('#detail').addEventListener('click', async (e) => {
     case 'ar-restore':
       archiveRestore(b.dataset.dir, b);
       break;
-    case 'ho-go':
-      launch({ action: 'handoff', id: p.id, sessionId: b.dataset.session || undefined, tool: b.dataset.tool, where: b.dataset.where }, TOOL_LABEL[b.dataset.tool] ?? b.dataset.tool);
+    case 'ho-pick':
+      showHandoff(p, b.dataset.session || undefined, b.dataset.tool || undefined, b.dataset.where || undefined);
       break;
     case 'menu': {
       const list = b.nextElementSibling;
@@ -1392,21 +1395,77 @@ function showNewProject() {
     </div>`);
 }
 
-function showHandoff(p, sessionId) {
+function showHandoff(p, sessionId, preTool, preWhere) {
   const s = (sessionId && p.sessions.find((x) => x.id === sessionId)) || p.sessions[0];
   const { ready: tools, missing } = startTools();
+  const pickTool = (preTool && tools.some((t) => t.id === preTool) ? preTool : undefined)
+    ?? p.tools.find((t) => tools.some((x) => x.id === t))
+    ?? tools[0]?.id;
+  const where = preWhere || (state.pick ? 'here' : 'window');
+  const recent = (p.prompts ?? []).filter((x) => x.text.trim().length > 3 && !/^[/!]/.test(x.text)).slice(0, 10);
+  const mem = (p.memory ?? []).filter((m) => m.type !== 'reference').slice(0, 15);
+  const openTodos = (p.todos ?? []).filter((t) => !/^(done|completed|cancelled)$/i.test(t.status));
+  const plans = (p.plans ?? []).slice(0, 3);
+  const instructions = p.instructions ?? [];
+  const otherCount = Math.min(10, Math.max(0, p.sessions.length - 1));
+  const sections = [
+    p.sessions.length && {
+      key: 'session',
+      label: p.sessions.length > 1 ? 'Session summary' : `Latest session (${TOOL_LABEL[s.tool] ?? s.tool})`,
+      sub: p.sessions.length > 1 ? 'last request, last reply, commits and transcript link' : `${trunc(s.title ?? s.firstPrompt ?? s.id, 70)} · last request, reply and transcript link`,
+      extra: p.sessions.length > 1
+        ? `<select id="ho-session" style="margin-top:6px;max-width:100%">${p.sessions.slice(0, 30).map((x) => `<option value="${esc(x.id)}" ${x.id === s?.id ? 'selected' : ''}>${esc(`${TOOL_LABEL[x.tool] ?? x.tool} · ${trunc(x.title ?? x.firstPrompt ?? x.id, 55)}${x.end || x.start ? ` (${rel(x.end ?? x.start)})` : ''}`)}</option>`).join('')}</select>`
+        : '',
+    },
+    recent.length && { key: 'prompts', label: `Recent prompts (${recent.length})`, sub: 'your most recent requests in this folder' },
+    mem.length && { key: 'memory', label: `Memory & rules (${mem.length})`, sub: trunc(mem.map((m) => m.name).join(', '), 90) },
+    (openTodos.length || plans.length) && {
+      key: 'plans',
+      label: `Plans & open todos (${[plans.length && `${plans.length} plan${plans.length === 1 ? '' : 's'}`, openTodos.length && `${openTodos.length} todo${openTodos.length === 1 ? '' : 's'}`].filter(Boolean).join(', ')})`,
+      sub: 'unfinished checklist items and agent plan notes',
+    },
+    otherCount && { key: 'others', label: `Other sessions list (${otherCount})`, sub: 'titles and transcript paths of earlier sessions here' },
+    instructions.length && { key: 'instructions', label: `Agent instruction files (${instructions.length})`, sub: trunc(instructions.map((i) => i.name).join(', '), 90) },
+  ].filter(Boolean);
+  const hasContext = sections.length > 0;
+  state.ho = { p, where, hasContext };
   openModal(`
-    <header class="modal-head"><h2 id="modal-title">Continue in another tool</h2><button class="btn small" data-act="close-modal">Close</button></header>
-    <p class="small">AI Recall writes <code>.airecall/HANDOFF.md</code> in <b>${esc(p.name)}</b>: the last request and reply${s ? ` from “${esc(s.title ?? s.id)}” (${esc(TOOL_LABEL[s.tool] ?? s.tool)})` : ''}, recent prompts, plans, memory and links to the full transcripts. Then it starts the tool you pick and asks it to read that file first.</p>
-    <p class="muted small">The file sits in a <code>.airecall</code> folder with its own <code>.gitignore</code>, so git ignores it.</p>
-    <div class="handoff-list">${tools.map((t) => `
-      <div class="handoff-row">
-        <span class="badge ${esc(t.id)}">${esc(t.short)}</span><span class="rr-main">${esc(t.label)}${t.canPrompt ? '' : ' <span class="muted small">· type “read .airecall/HANDOFF.md” once it opens</span>'}</span>
-        ${state.pick ? `<button class="btn small" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(s?.id ?? '')}" data-where="here">Here</button>` : ''}
-        <button class="btn small" data-act="ho-go" data-tool="${esc(t.id)}" data-session="${esc(s?.id ?? '')}" data-where="window">New window</button>
-      </div>`).join('') || '<p class="muted small">No AI coding CLI found on PATH.</p>'}
-    </div>
-    ${missingTools(missing, !tools.length)}`);
+    <header class="modal-head"><h2 id="modal-title">New session in ${esc(p.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
+    <label class="field">CLI <select id="ho-tool">${toolOptions(pickTool)}</select></label>
+    ${state.pick ? `<label class="field">Open in <select id="ho-where"><option value="here" ${where === 'here' ? 'selected' : ''}>This terminal</option><option value="window" ${where === 'window' ? 'selected' : ''}>New ${esc(termLabel())} window</option></select></label>` : ''}
+    ${hasContext ? `
+      <p class="small">Include a resume prompt (<code>.airecall/HANDOFF.md</code>, git-ignored) with what you pick below, or start an empty session.</p>
+      <div class="mv-sec">${sections.map((x) => `
+        <div class="mv-row"><input type="checkbox" id="ho-inc-${x.key}" class="ho-inc" data-key="${x.key}" checked>
+          <span><label for="ho-inc-${x.key}" style="cursor:pointer;display:block"><b>${esc(x.label)}</b><span class="s-sub">${esc(x.sub)}</span></label>${x.extra || ''}</span></div>`).join('')}</div>
+      <p id="ho-hint" class="muted small"></p>`
+      : `<p class="muted small">No saved sessions, prompts, memory, plans or instruction files in this folder yet. Starts an empty session in <b>${esc(p.name)}</b>.</p>`}
+    ${missingTools(missing, !tools.length)}
+    <div class="modal-actions">
+      <button class="btn ${hasContext ? '' : 'primary'}" data-act="ho-go" data-mode="new" ${tools.length ? '' : 'disabled'}>Start empty</button>
+      ${hasContext ? `<button class="btn primary" id="ho-go-prompt" data-act="ho-go" data-mode="handoff" ${tools.length ? '' : 'disabled'}>Start with resume prompt</button>` : ''}
+    </div>`);
+  handoffUpdate();
+}
+
+function handoffUpdate() {
+  const tool = $('#ho-tool')?.value;
+  const t = startTools().ready.find((x) => x.id === tool);
+  const boxes = [...document.querySelectorAll('.ho-inc')];
+  const sessBox = boxes.find((x) => x.dataset.key === 'session');
+  const sessSel = $('#ho-session');
+  if (sessSel) sessSel.disabled = !!sessBox && !sessBox.checked;
+  const picked = boxes.filter((x) => x.checked).length;
+  const promptBtn = $('#ho-go-prompt');
+  if (promptBtn) promptBtn.disabled = !t || picked === 0;
+  const hint = $('#ho-hint');
+  if (hint) {
+    hint.textContent = !picked
+      ? 'Nothing ticked: click Start empty, or tick what to include in the resume prompt.'
+      : t && !t.canPrompt
+        ? `${t.label} has no opening-prompt flag: once it opens, type “read .airecall/HANDOFF.md”.`
+        : '';
+  }
 }
 
 // ---------- Move to…: a project's Claude Code sessions, memory and (optionally) folder ----------
@@ -1738,7 +1797,7 @@ async function deleteMemory(p, name, b) {
 function showBin() {
   openModal(`
     <header class="modal-head"><h2 id="modal-title">Recycle bin</h2><button class="btn small" data-act="close-modal">Close</button></header>
-    <p class="muted small">What you delete in AI Recall waits here. <b>Restore</b> puts it back where it was. <b>Delete for good</b> removes it; conversations kept in a tool's own database (Antigravity CLI) are deleted by that tool then. Only that step can't be undone.</p>
+    <p class="muted small">What you delete in AI Recall waits here. <b>Restore</b> puts it back where it was. <b>Delete for good</b> removes it; conversations kept in a tool's own database (Antigravity CLI, OpenCode) are deleted by that tool then. Only that step can't be undone.</p>
     <div id="bin-list"><p class="muted small">Loading…</p></div>`);
   state.binOpen = true;
   renderBin();
@@ -2131,6 +2190,7 @@ $('#modal').addEventListener('change', (e) => {
   }
   if (e.target.matches('#cl-keep')) return cleanCount();
   if (e.target.matches('.ar-i')) return archiveCount();
+  if (e.target.matches('#ho-tool, .ho-inc')) return handoffUpdate();
   if (e.target.matches('#sum-from, #sum-to')) {
     document.querySelectorAll('[data-act="sum-preset"]').forEach((c) => c.setAttribute('aria-pressed', 'false'));
     loadSummary();
@@ -2252,8 +2312,17 @@ $('#modal').addEventListener('click', async (e) => {
       const tool = $('#sum-tool').value;
       return launch({ action: 'summary', from: $('#sum-from').value, to: $('#sum-to').value, tool, where: 'window' }, TOOL_LABEL[tool] ?? tool);
     }
-    case 'ho-go':
-      return launch({ action: 'handoff', id: state.detail.id, sessionId: b.dataset.session || undefined, tool: b.dataset.tool, where: b.dataset.where }, TOOL_LABEL[b.dataset.tool] ?? b.dataset.tool);
+    case 'ho-go': {
+      const ho = state.ho;
+      const tool = $('#ho-tool')?.value;
+      if (!ho || !tool) return;
+      const where = $('#ho-where')?.value || ho.where || 'window';
+      if (b.dataset.mode === 'new') return launch({ action: 'new', path: ho.p.path, tool, where }, TOOL_LABEL[tool] ?? tool);
+      const include = { session: false, prompts: false, plans: false, memory: false, others: false, instructions: false };
+      for (const x of document.querySelectorAll('.ho-inc')) include[x.dataset.key] = x.checked;
+      const sessionId = include.session ? ($('#ho-session')?.value || ho.p.sessions[0]?.id) : undefined;
+      return launch({ action: 'handoff', id: ho.p.id, sessionId, tool, where, include }, TOOL_LABEL[tool] ?? tool);
+    }
   }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
