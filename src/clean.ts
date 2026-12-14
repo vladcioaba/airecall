@@ -1251,9 +1251,9 @@ function runTool(argv: string[], cwd = HOME, extraEnv?: Record<string, string>):
   return new Promise((resolve, reject) => {
     const snippet = (s: string) => clean(s).trim().split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' ').slice(0, 300);
     const done = (err: Error | null, stdout: string, stderr: string) => {
-      const said = snippet(stderr || stdout || '');
-      if (!err) return resolve(said);
-      const msg = said || snippet(err.message || '');
+      // A successful CLI can explain skipped conversations on stdout while its runtime warns on stderr.
+      if (!err) return resolve(snippet(stdout) || snippet(stderr));
+      const msg = snippet(stderr) || snippet(stdout) || snippet(err.message);
       reject(new Error(`${argv.slice(0, 3).join(' ')} failed${msg ? `: ${msg}` : ''}. Nothing else was deleted.`));
     };
     if (process.platform === 'win32') {
