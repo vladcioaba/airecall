@@ -11,7 +11,7 @@ process.env.HOME = home;
 process.env.AIRECALL_DATA = path.join(home, '.airecall');
 for (const k of ['TERM_PROGRAM', 'KITTY_WINDOW_ID', 'ALACRITTY_WINDOW_ID', 'ALACRITTY_SOCKET']) delete process.env[k];
 
-const { pickTerminal, terminalApps } = await import('../src/terminal.ts');
+const { cwdMark, pickTerminal, terminalApps } = await import('../src/terminal.ts');
 const { loadSettings, saveSettings } = await import('../src/store.ts');
 const mac = process.platform === 'darwin';
 
@@ -40,4 +40,10 @@ test('settings: saved privately, junk ignored', () => {
   assert.equal(loadSettings().terminal, undefined);
   saveSettings({ terminal: undefined });
   assert.equal(loadSettings().terminal, undefined);
+});
+
+test('cwdMark: OSC 7 names the folder, percent-encoded so nothing in the path can end the sequence', () => {
+  const m = cwdMark('/Users/x/my proj/\u00fc\x07\x1b]0;evil', 'Host.local');
+  assert.equal(m, '\x1b]7;file://Host.local/Users/x/my%20proj/%C3%BC%07%1B%5D0%3Bevil\x07');
+  assert.equal(/[\x00-\x1f]/.test(m.slice(2, -1)), false, 'only the opening ESC and the closing BEL are control bytes');
 });

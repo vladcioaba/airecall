@@ -1025,7 +1025,7 @@ function resumeButtons(p) {
     ? menu('', 'Resume in new window', `Pick which tool to resume in a new ${term} window`, toolRows(per, () => 'data-act="open" data-app="terminal"'))
     : per[0]
       ? `<button class="btn" data-act="open" data-app="terminal" data-session="${esc(per[0].id)}" title="Open a new ${term} window and resume the latest session there">Resume in new window</button>`
-      : `<button class="btn" data-act="handoff" title="Start a new session in this folder (with a resume prompt or empty)">Start new session…</button>`;
+      : `<button class="btn" data-act="handoff" data-where="window" title="Start a new session in this folder in a new ${term} window (with a resume prompt or empty; the dialog can switch it to this terminal)">Start new session…</button>`;
   return first + '\n        ' + second;
 }
 /** Continue in ▾ / Start in ▾: pick any installed CLI (same or different), then choose what to include in a resume prompt or start empty. */
@@ -1149,7 +1149,7 @@ $('#detail').addEventListener('click', async (e) => {
       document.querySelector('.app').classList.remove('has-detail');
       break;
     case 'handoff':
-      showHandoff(p, b.dataset.session || undefined);
+      showHandoff(p, b.dataset.session || undefined, undefined, b.dataset.where || undefined);
       break;
     case 'del-session':
       deleteSession(p, b.dataset.tool, b.dataset.session, b);

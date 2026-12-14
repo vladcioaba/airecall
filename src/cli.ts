@@ -26,6 +26,7 @@ import { computeAlerts, computeHealth, parseBudgets, type Alert, type Health } f
 import { buildTrace, canTrace, traceText } from './trace.ts';
 import { exportEvals, exportOtel } from './export.ts';
 import { writeInto } from './handoff.ts';
+import { cwdMark } from './terminal.ts';
 import { HOME, clean, dayKey, oneLine, tildify } from './util.ts';
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -209,6 +210,14 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
     fail('refusing to build that command line');
     return Promise.resolve(1);
   }
+  // the terminal's title shows the tab's folder: make it the project's while the agent runs, ours after
+  const tty = !win && process.env.TERM !== 'dumb' ? [process.stdout, process.stderr].find((s) => s.isTTY) : undefined;
+  const mark = (d: () => string) => {
+    try {
+      if (tty) tty.write(cwdMark(d()));
+    } catch {}
+  };
+  mark(() => dir);
   const child = win
     ? spawn('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { cwd: dir, stdio: 'inherit', windowsVerbatimArguments: true })
     : spawn(argv[0]!, argv.slice(1), { cwd: dir, stdio: 'inherit' });
@@ -221,10 +230,12 @@ function runHere(dir: string, tool?: Tool, sessionId?: string, tip = true, start
   process.on('SIGHUP', forward('SIGHUP'));
   return new Promise((resolve) => {
     child.on('error', (e: NodeJS.ErrnoException) => {
+      mark(() => process.cwd());
       fail(e.code === 'ENOENT' ? `${argv[0]} not found on PATH. Run it yourself: ${resumeCommand(dir, tool, sessionId) ?? dir}` : `could not start ${argv[0]}: ${e.message}`);
       resolve(127);
     });
     child.on('exit', (code, signal) => {
+      mark(() => process.cwd());
       if (agent && tip) {
         const sh = win ? 'powershell' : path.basename(userShell) === 'bash' ? 'bash' : 'zsh';
         const rc = win ? '$PROFILE' : sh === 'bash' ? '~/.bashrc' : '~/.zshrc';

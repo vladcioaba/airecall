@@ -2,6 +2,7 @@
 // a setting (More → Terminal) can pick another installed one.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { shq, validPath } from './resume.ts';
 import { windowsLine } from './tools.ts';
@@ -37,6 +38,15 @@ function macInstalled(bundle: string): boolean {
 }
 
 /** Terminals this machine can use, for the setting. */
+/**
+ * OSC 7: tells the terminal which folder the tab is in. Terminal and iTerm2 show it in the title, so an
+ * agent started in the picker's terminal shows its project there, not the folder airecall was run from.
+ * Every path segment is percent-encoded, so no byte of the path can end or extend the escape sequence.
+ */
+export function cwdMark(dir: string, host = os.hostname()): string {
+  return `\x1b]7;file://${encodeURIComponent(host)}${dir.split('/').map(encodeURIComponent).join('/')}\x07`;
+}
+
 export function terminalApps(): TerminalApp[] {
   if (process.platform === 'darwin') return MAC.map((t) => ({ id: t.id, label: t.label, installed: macInstalled(t.bundle), runs: t.id !== 'warp' }));
   if (process.platform === 'win32') return WIN.map((t) => ({ id: t.id, label: t.label, installed: true, runs: true }));

@@ -3,6 +3,14 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.33 (2026-12-11)
+
+- **The terminal title shows the project:** an agent started in the terminal you ran `airecall` from
+  now sets that tab's folder to the project (Terminal and iTerm2 show it in the title), and back to
+  your folder when it quits. Before, the title kept the folder `airecall` was started in.
+- **Start new session…** (shown when a project has nothing left to resume) opens its dialog on
+  *New window*, like **Continue in ▾**. It defaulted to *This terminal* in the picker.
+
 ## 0.1.32 (2026-12-11)
 
 - **Delete for good is safer (OpenCode, Antigravity CLI):** it refuses a conversation used again after
