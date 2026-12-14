@@ -471,7 +471,8 @@ async function main(argv: string[]): Promise<void> {
       const port = i >= 0 ? Number(rest[i + 1]) : pickMode ? 0 : Number(process.env.AIRECALL_PORT ?? 4545);
       if (!Number.isInteger(port) || port < 0 || port > 65535) return fail('--port must be 0..65535');
       const { startServer } = await import('./server.ts');
-      const choice = await startServer({ port, open: !flags.has('--no-open'), pick: pickMode });
+      const output = !pickMode || flags.has('--handoff') ? undefined : flags.has('--path') ? 'path' : flags.has('--print') ? 'command' : undefined;
+      const choice = await startServer({ port, open: !flags.has('--no-open'), pick: pickMode, output });
       if (!pickMode) return;
       if (!choice) {
         fail('no project chosen (closed from the browser, or the tab was closed)');
@@ -481,14 +482,14 @@ async function main(argv: string[]): Promise<void> {
       const fresh = kind === 'start' && tool ? startArgv(tool, choice.handoff ? HANDOFF_PROMPT : undefined) : undefined;
       // Default: run the agent right here, in the project folder (no shell setup needed).
       const interactive = process.stdin.isTTY && process.stdout.isTTY;
-      if (interactive && !flags.has('--handoff') && !flags.has('--path') && !flags.has('--print'))
+      if (interactive && !flags.has('--handoff') && !output)
         process.exit(await runHere(dir, tool, sessionId, true, fresh));
       // the shell function gets `dir<TAB>tool<TAB>id`, with +new / +handoff in place of an id to start fresh
       const out = flags.has('--handoff')
         ? fresh
           ? validPath(dir) && !dir.includes('\t') && `${dir}\t${tool}\t${choice.handoff ? '+handoff' : '+new'}`
           : handoff(dir, tool, sessionId)
-        : flags.has('--path')
+        : output === 'path'
           ? (resumeCommand(dir) && dir)
           : fresh
             ? validPath(dir) &&

@@ -6,13 +6,19 @@ import { HOME, addDaily, clean, dict, eachJsonl, join, num, oneLine, readdir, re
 
 const ROOT = process.env.CODEX_HOME ?? join(HOME, '.codex');
 
+function originalTime(value: unknown): number | undefined {
+  const ms = toMs(value);
+  return ms && ms > 0 && ms <= 8.64e15 ? ms : undefined;
+}
+
 /**
  * OpenAI Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (and archived_sessions/, where
  * archived ones go). First record is `session_meta` with payload.cwd; `turn_context` names the model;
  * `response_item`s are messages and tool calls (function_call, local_shell_call, custom_tool_call such
  * as apply_patch); `event_msg` token_count carries the running total_token_usage. Codex puts its
  * environment and AGENTS.md text in as user messages: those aren't counted as prompts.
- * Format unverified on this machine (no Codex here) — parsed defensively.
+ * Desktop imports stamp the entire rollout with the import date. Only the task boundaries
+ * keep the original times. A later native turn in that file has normal timestamps again.
  */
 export async function scanCodex(): Promise<Contribution[]> {
   const out: Contribution[] = [];
@@ -28,22 +34,38 @@ export async function scanCodex(): Promise<Contribution[]> {
     const turns = new Turns();
     const tracker = new ToolTracker();
     const activity = new Activity();
-    await eachJsonl(file, (o) => {
-      const ts = toMs(o.timestamp);
+    let headerTime: number | undefined;
+    let importedStart: number | undefined;
+    function recordTime(ts?: number) {
       activity.tick(ts);
       if (ts) {
         s.start = Math.min(s.start ?? ts, ts);
         s.end = Math.max(s.end ?? ts, ts);
       }
+    }
+    await eachJsonl(file, (o) => {
       const p = o.payload && typeof o.payload === 'object' ? o.payload : o;
       if (o.type === 'session_meta' || p.type === 'session_meta') {
+        // Defer the header until we know whether this is an imported session.
+        headerTime = toMs(o.timestamp);
         cwd ||= str(p.cwd) ?? '';
         if (validSessionId(p.id)) s.id = p.id; // becomes `codex resume <id>`
         const v = str(p.cli_version);
         if (v && /^[\w.+-]{1,40}$/.test(v)) s.cliVersion = v;
         const br = str(p.git?.branch);
         if (br) s.branch = clean(br).slice(0, 200);
+        return;
       }
+      const imported = typeof p.turn_id === 'string' && p.turn_id.startsWith('external-import-turn-');
+      if (p.type === 'task_started') importedStart = imported ? originalTime(p.started_at) : undefined;
+      if (headerTime && !importedStart) recordTime(headerTime);
+      headerTime = undefined;
+      let ts = importedStart ?? toMs(o.timestamp);
+      if (p.type === 'task_complete') {
+        if (imported) ts = originalTime(p.completed_at) ?? importedStart ?? originalTime(p.started_at) ?? ts;
+        importedStart = undefined;
+      }
+      recordTime(ts);
       if (o.type === 'turn_context') {
         const m = safeKey(p.model);
         if (m) models.add(m);
@@ -103,6 +125,7 @@ export async function scanCodex(): Promise<Contribution[]> {
         turns.touch(ts);
       }
     });
+    if (headerTime) recordTime(headerTime);
     if (!cwd || !validSessionId(s.id)) continue;
     s.models = [...models];
     Object.assign(s, turns.result(), tracker.result(), { activeDaily: activity.result() });

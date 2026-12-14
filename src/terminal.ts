@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { shq, validPath } from './resume.ts';
 import { windowsLine } from './tools.ts';
 import { HOME } from './util.ts';
@@ -37,16 +38,20 @@ function macInstalled(bundle: string): boolean {
   return ['/Applications', '/Applications/Utilities', '/System/Applications/Utilities', path.join(HOME, 'Applications')].some((d) => fs.existsSync(path.join(d, bundle + '.app')));
 }
 
-/** Terminals this machine can use, for the setting. */
+function cwdUrl(dir: string, host = os.hostname()): string {
+  return `file://${encodeURIComponent(host)}${dir.split('/').map(encodeURIComponent).join('/')}`;
+}
+
 /**
  * OSC 7: tells the terminal which folder the tab is in. Terminal and iTerm2 show it in the title, so an
  * agent started in the picker's terminal shows its project there, not the folder airecall was run from.
  * Every path segment is percent-encoded, so no byte of the path can end or extend the escape sequence.
  */
-export function cwdMark(dir: string, host = os.hostname()): string {
-  return `\x1b]7;file://${encodeURIComponent(host)}${dir.split('/').map(encodeURIComponent).join('/')}\x07`;
+export function cwdMark(dir: string, host?: string): string {
+  return `\x1b]7;${cwdUrl(dir, host)}\x07`;
 }
 
+/** Terminals this machine can use, for the setting. */
 export function terminalApps(): TerminalApp[] {
   if (process.platform === 'darwin') return MAC.map((t) => ({ id: t.id, label: t.label, installed: macInstalled(t.bundle), runs: t.id !== 'warp' }));
   if (process.platform === 'win32') return WIN.map((t) => ({ id: t.id, label: t.label, installed: true, runs: true }));
@@ -74,6 +79,11 @@ export interface Opened {
   note?: string;
 }
 
+/** Only user-facing errors, never raw subprocess output or command arguments. */
+export class TerminalLaunchError extends Error {}
+
+const run = promisify(execFile);
+
 /**
  * New terminal window in `target`, running `argv` (an agent's resume or start command) when given.
  * The path and the command never pass through a shell we build from text we didn't validate:
@@ -81,13 +91,19 @@ export interface Opened {
  * and run `$SHELL -lc '<command>; exec $SHELL -l'` so your PATH is loaded and the window stays open after.
  * Windows/Linux: the path only travels as cwd; the command is fixed words + a validated id.
  */
-export function openTerminal(target: string, argv: string[] | undefined, setting?: string): Opened {
+export async function openTerminal(target: string, argv: string[] | undefined, setting?: string): Promise<Opened> {
   const quiet = () => {};
   const id = pickTerminal(setting);
   const label = terminalApps().find((t) => t.id === id)?.label ?? id;
   if (process.platform === 'darwin') {
     const mac = MAC.find((t) => t.id === id)!;
-    const open = (args: string[], cb: (e: Error | null) => void = quiet) => void execFile('open', args, cb);
+    const open = async (args: string[]) => {
+      try {
+        await run('open', args);
+      } catch {
+        throw new TerminalLaunchError(`Could not open ${label}. Check your terminal choice in More → Terminal.`);
+      }
+    };
     const plain = () => {
       switch (id) {
         case 'ghostty':
@@ -102,9 +118,9 @@ export function openTerminal(target: string, argv: string[] | undefined, setting
           return open(['-a', mac.bundle, target]); // Terminal, iTerm and Warp open a window in a folder given this way
       }
     };
-    if (!validPath(target, 'darwin')) throw new Error('refusing that folder path');
+    if (!validPath(target, 'darwin')) throw new TerminalLaunchError('Refusing that folder path.');
     if (!argv) {
-      plain();
+      await plain();
       return { terminal: label };
     }
     const cmd = line(argv);
@@ -117,25 +133,31 @@ export function openTerminal(target: string, argv: string[] | undefined, setting
           id === 'iterm'
             ? ['on run argv', 'tell application "iTerm"', 'activate', 'set w to (create window with default profile)', 'tell current session of w to write text (item 1 of argv)', 'end tell', 'end run']
             : ['on run argv', 'tell application "Terminal"', 'activate', 'do script (item 1 of argv)', 'end tell', 'end run'];
-        // first use asks macOS for permission to control the terminal app; if refused, open a plain one
-        execFile('osascript', [...script.flatMap((l) => ['-e', l]), `cd ${shq(target)} && ${cmd}`], (err) => err && plain());
+        // The shell's next prompt (and its directory hook) comes only after the agent exits.
+        // Type printable text into the new window. printf emits OSC 7 after cd succeeds.
+        const command = `cd ${shq(target)} && printf '\\033]7;%s\\007' ${shq(cwdUrl(target))} && ${cmd}`;
+        try {
+          await run('osascript', [...script.flatMap((l) => ['-e', l]), command]);
+        } catch {
+          throw new TerminalLaunchError(`Could not send the command to ${label}. Check Privacy & Security → Automation in System Settings or choose another terminal.`);
+        }
         return { terminal: label };
       }
       case 'ghostty':
-        open(['-na', mac.bundle, '--args', `--working-directory=${target}`, '-e', sh, ...keep], (e) => e && plain());
+        await open(['-na', mac.bundle, '--args', `--working-directory=${target}`, '-e', sh, ...keep]);
         return { terminal: label };
       case 'wezterm':
-        open(['-na', mac.bundle, '--args', 'start', '--cwd', target, '--', sh, ...keep], (e) => e && plain());
+        await open(['-na', mac.bundle, '--args', 'start', '--cwd', target, '--', sh, ...keep]);
         return { terminal: label };
       case 'kitty':
-        open(['-na', mac.bundle, '--args', '--directory', target, sh, ...keep], (e) => e && plain());
+        await open(['-na', mac.bundle, '--args', '--directory', target, sh, ...keep]);
         return { terminal: label };
       case 'alacritty':
-        open(['-na', mac.bundle, '--args', '--working-directory', target, '-e', sh, ...keep], (e) => e && plain());
+        await open(['-na', mac.bundle, '--args', '--working-directory', target, '-e', sh, ...keep]);
         return { terminal: label };
       default: {
         // Warp can't be told to run a command: open it in the folder, the command goes to the clipboard
-        plain();
+        await plain();
         const pb = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
         pb.on('error', quiet);
         pb.stdin.end(cmd);

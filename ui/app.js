@@ -37,6 +37,7 @@ const state = {
   tab: 'overview',
   results: null, // search results from /api/search, or null when not searching
   pick: false, // pick mode: choosing a project ends the server and hands the path to the terminal
+  output: null, // go --print / --path
   sort: 'lastActive',
   view: 'project', // 'project' | 'stats'
   statsDays: 30,
@@ -328,15 +329,15 @@ function overviewPane(p) {
             </div>
             <div class="rr-btns">
               ${state.pick
-                ? `<button class="btn ${i === 0 ? 'primary' : ''}" data-act="choose" data-session="${esc(s.id)}" title="Close this page and resume this session in the terminal you started airecall from">Resume here</button>`
+                ? `<button class="btn ${i === 0 ? 'primary' : ''}" data-act="choose" data-session="${esc(s.id)}" title="${state.output ? 'Print the selection in your terminal' : 'Close this page and resume this session in the terminal you started airecall from'}">${pickLabel()}</button>`
                 : `<button class="btn" data-act="copy" data-text="${esc(s.resume)}" title="Copy the command that resumes this session">Copy</button>`}
-              <button class="btn" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>
+              ${state.output ? '' : `<button class="btn" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>`}
               ${delBtn(s, '')}
             </div>
           </div>`).join('')}
         ${resumable.length > 8 ? `<div class="s-sub" style="padding:8px 14px">${resumable.length - 8} older — see the Sessions tab</div>` : ''}
       </div>
-      ${state.pick ? '<p class="note">“Resume here” runs the agent in the terminal you started airecall from and closes this page. “New window” opens another terminal and keeps this page open.</p>' : ''}` : ''}
+      ${state.pick && !state.output ? '<p class="note">“Resume here” runs the agent in the terminal you started airecall from and closes this page. “New window” opens another terminal and keeps this page open.</p>' : ''}` : ''}
 
     ${projectMem.length ? `
       <h3 class="section-title">Project memory</h3>
@@ -406,9 +407,9 @@ function sessionsPane(p) {
                 <td class="num" title="${s.costUSD ? 'recorded by the agent' : 'estimated at API list prices'}">${s.cost ? (s.costUSD ? '' : '≈ ') + '$' + s.cost.toFixed(2) : '—'}</td>
                 <td>${resumeCmd(p, s) && !s.archived
                   ? state.pick
-                    ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">Resume here</button>`
+                    ? `<button class="btn small primary" data-act="choose" data-session="${esc(s.id)}">${pickLabel()}</button>`
                     : `<button class="btn small" data-act="copy" data-text="${esc(resumeCmd(p, s))}">Copy resume</button>`
-                  : ''}${s.archived && s.archive ? `<span class="tag" title="${esc(s.archive)}">archived</span> <button class="btn small" data-act="ar-read" data-dir="${esc(s.archive)}" title="Read the archived conversation">Read</button> <button class="btn small" data-act="ar-restore" data-dir="${esc(s.archive)}" title="Copy it back into ${esc(TOOL_LABEL[s.tool] ?? s.tool)}, so you can resume it again">Put back</button>` : ''}${resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}${delBtn(s)}</td>
+                  : ''}${s.archived && s.archive ? `<span class="tag" title="${esc(s.archive)}">archived</span> <button class="btn small" data-act="ar-read" data-dir="${esc(s.archive)}" title="Read the archived conversation">Read</button> <button class="btn small" data-act="ar-restore" data-dir="${esc(s.archive)}" title="Copy it back into ${esc(TOOL_LABEL[s.tool] ?? s.tool)}, so you can resume it again">Put back</button>` : ''}${!state.output && resumeCmd(p, s) && !s.archived ? ` <button class="btn small" data-act="open" data-app="terminal" data-session="${esc(s.id)}" title="Open a new terminal window and resume this session there">New window</button>` : ''}${s.traceable ? ` <button class="btn small" data-act="trace" data-session="${esc(s.id)}" title="Each request with its model and tool calls: time, tokens, cost, failures">Timeline</button>` : ''}${delBtn(s)}</td>
               </tr>`;
             })
             .join('')}
@@ -979,6 +980,9 @@ function factsRow(p) {
   ].filter(Boolean);
   return f.length ? `<dl class="facts">${f.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : '';
 }
+function pickLabel() {
+  return state.output === 'path' ? 'Print path' : state.output === 'command' ? 'Print command' : 'Resume here';
+}
 /** Newest session that can be resumed from a terminal (server only sets `resume` for those). */
 function latest(p) { return p.sessions.find((s) => s.resume && !s.archived); }
 /** Delete one session: it goes to the recycle bin (Restore puts it back). Open sessions can't go. */
@@ -1012,6 +1016,12 @@ function resumeButtons(p) {
           <button class="btn ${cls}" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="${title}">${label} ▾</button>
           <div class="menu-list" role="menu" hidden><div class="menu-note muted small">Latest session of each tool:</div>${rows}</div>
         </div>`;
+  if (state.output) {
+    if (state.output === 'path') return '<button class="btn primary" data-act="choose">Print path ↵</button>';
+    if (per.length > 1) return menu('primary', 'Print command', 'Choose a session to print its resume command', toolRows(per, () => 'data-act="choose"'));
+    if (per.length) return `<button class="btn primary" data-act="choose" data-session="${esc(per[0].id)}">Print command ↵</button>`;
+    return '<button class="btn primary" data-act="handoff" data-where="here">Print new session command…</button>';
+  }
   let first;
   if (per.length > 1)
     first = state.pick
@@ -1030,15 +1040,16 @@ function resumeButtons(p) {
 }
 /** Continue in ▾ / Start in ▾: pick any installed CLI (same or different), then choose what to include in a resume prompt or start empty. */
 function continueMenu(p) {
+  if (state.output === 'path') return '';
   const from = p.sessions[0];
   const hasContext = !!(p.sessions.length || p.prompts?.length || p.memory?.length || p.plans?.length || p.todos?.length || p.instructions?.length);
   const { ready } = startTools();
   const row = (t) => `<div class="menu-row">
-            <button class="menu-item" role="menuitem" data-act="ho-pick" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="window" title="Start a new ${esc(t.label)} session in a new ${esc(termLabel())} window (choose resume prompt or empty)"><span class="mi-main"><span class="badge ${esc(t.id)}">${esc(t.short)}</span> ${esc(t.label)}</span></button>
-            ${state.pick ? `<button class="menu-item mi-here" role="menuitem" data-act="ho-pick" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="here" title="Run it in the terminal you started airecall from">here</button>` : ''}
+            <button class="menu-item" role="menuitem" data-act="ho-pick" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="${state.output ? 'here' : 'window'}" title="${state.output ? 'Print the command for a new session' : `Start a new ${esc(t.label)} session in a new ${esc(termLabel())} window (choose resume prompt or empty)`}"><span class="mi-main"><span class="badge ${esc(t.id)}">${esc(t.short)}</span> ${esc(t.label)}</span></button>
+            ${state.pick && !state.output ? `<button class="menu-item mi-here" role="menuitem" data-act="ho-pick" data-tool="${esc(t.id)}" data-session="${esc(from?.id ?? '')}" data-where="here" title="Run it in the terminal you started airecall from">here</button>` : ''}
           </div>`;
   return `<div class="menu">
-          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="Start a new session in any installed AI coding CLI (with a resume prompt or empty)">${hasContext ? 'Continue in ▾' : 'Start in ▾'}</button>
+          <button class="btn" data-act="menu" aria-haspopup="menu" aria-expanded="false" title="Start a new session in any installed AI coding CLI (with a resume prompt or empty)">${state.output ? 'Print for ▾' : hasContext ? 'Continue in ▾' : 'Start in ▾'}</button>
           <div class="menu-list" role="menu" hidden>
             <div class="menu-note muted small">Choose a CLI (then pick what to include, or start empty):</div>
             ${ready.map(row).join('') || '<div class="menu-note muted small">No AI coding CLI found on PATH.</div>'}
@@ -1263,7 +1274,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && state.pick && state.detail?.exists && e.target === document.body) {
     e.preventDefault();
     // sessions from several CLIs: Enter asks which one (the Resume here menu) instead of guessing
-    if (latestPerTool(state.detail).length > 1) document.querySelector('#detail .actions [data-act="menu"]')?.click();
+    if (state.output) document.querySelector('#detail .actions .primary')?.click();
+    else if (latestPerTool(state.detail).length > 1) document.querySelector('#detail .actions [data-act="menu"]')?.click();
     else choose(state.detail, latest(state.detail)?.id);
   }
   else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
@@ -1386,22 +1398,23 @@ function showNewProject() {
     <label class="field">Folder
       <div class="row"><input id="np-path" type="text" placeholder="${state.platform === 'win32' ? 'C:\\Users\\you\\code\\project' : '/Users/you/code/project'}" autocomplete="off" spellcheck="false"><button class="btn" data-act="np-browse">Choose…</button></div>
     </label>
-    <label class="field">Tool <select id="np-tool">${toolOptions('claude')}</select></label>
-    ${missingTools(startTools().missing, !startTools().ready.length)}
-    <p class="muted small">Starts a fresh session of the tool in that folder.${state.pick ? ' “Start here” uses the terminal you ran airecall from.' : ''}</p>
+    ${state.output === 'path' ? '' : `<label class="field">Tool <select id="np-tool">${toolOptions('claude')}</select></label>
+    ${missingTools(startTools().missing, !startTools().ready.length)}`}
+    ${state.output ? '' : `<p class="muted small">Starts a fresh session of the tool in that folder.${state.pick ? ' “Start here” uses the terminal you ran airecall from.' : ''}</p>`}
     <div class="modal-actions">
-      ${state.pick ? '<button class="btn primary" data-act="np-go" data-where="here">Start here ↵</button>' : ''}
-      <button class="btn ${state.pick ? '' : 'primary'}" data-act="np-go" data-where="window">New window</button>
+      ${state.pick ? `<button class="btn primary" data-act="np-go" data-where="here">${state.output ? pickLabel() : 'Start here ↵'}</button>` : ''}
+      ${state.output ? '' : `<button class="btn ${state.pick ? '' : 'primary'}" data-act="np-go" data-where="window">New window</button>`}
     </div>`);
 }
 
 function showHandoff(p, sessionId, preTool, preWhere) {
+  if (state.output === 'path') return;
   const s = (sessionId && p.sessions.find((x) => x.id === sessionId)) || p.sessions[0];
   const { ready: tools, missing } = startTools();
   const pickTool = (preTool && tools.some((t) => t.id === preTool) ? preTool : undefined)
     ?? p.tools.find((t) => tools.some((x) => x.id === t))
     ?? tools[0]?.id;
-  const where = preWhere || (state.pick ? 'here' : 'window');
+  const where = state.output ? 'here' : preWhere || (state.pick ? 'here' : 'window');
   const recent = (p.prompts ?? []).filter((x) => x.text.trim().length > 3 && !/^[/!]/.test(x.text)).slice(0, 10);
   const mem = (p.memory ?? []).filter((m) => m.type !== 'reference').slice(0, 15);
   const openTodos = (p.todos ?? []).filter((t) => !/^(done|completed|cancelled)$/i.test(t.status));
@@ -1432,18 +1445,18 @@ function showHandoff(p, sessionId, preTool, preWhere) {
   openModal(`
     <header class="modal-head"><h2 id="modal-title">New session in ${esc(p.name)}</h2><button class="btn small" data-act="close-modal">Close</button></header>
     <label class="field">CLI <select id="ho-tool">${toolOptions(pickTool)}</select></label>
-    ${state.pick ? `<label class="field">Open in <select id="ho-where"><option value="here" ${where === 'here' ? 'selected' : ''}>This terminal</option><option value="window" ${where === 'window' ? 'selected' : ''}>New ${esc(termLabel())} window</option></select></label>` : ''}
+    ${state.pick && !state.output ? `<label class="field">Open in <select id="ho-where"><option value="here" ${where === 'here' ? 'selected' : ''}>This terminal</option><option value="window" ${where === 'window' ? 'selected' : ''}>New ${esc(termLabel())} window</option></select></label>` : ''}
     ${hasContext ? `
       <p class="small">Include a resume prompt (<code>.airecall/HANDOFF.md</code>, git-ignored) with what you pick below, or start an empty session.</p>
       <div class="mv-sec">${sections.map((x) => `
         <div class="mv-row"><input type="checkbox" id="ho-inc-${x.key}" class="ho-inc" data-key="${x.key}" checked>
           <span><label for="ho-inc-${x.key}" style="cursor:pointer;display:block"><b>${esc(x.label)}</b><span class="s-sub">${esc(x.sub)}</span></label>${x.extra || ''}</span></div>`).join('')}</div>
       <p id="ho-hint" class="muted small"></p>`
-      : `<p class="muted small">No saved sessions, prompts, memory, plans or instruction files in this folder yet. Starts an empty session in <b>${esc(p.name)}</b>.</p>`}
+      : `<p class="muted small">No saved sessions, prompts, memory, plans or instruction files in this folder yet.</p>`}
     ${missingTools(missing, !tools.length)}
     <div class="modal-actions">
-      <button class="btn ${hasContext ? '' : 'primary'}" data-act="ho-go" data-mode="new" ${tools.length ? '' : 'disabled'}>Start empty</button>
-      ${hasContext ? `<button class="btn primary" id="ho-go-prompt" data-act="ho-go" data-mode="handoff" ${tools.length ? '' : 'disabled'}>Start with resume prompt</button>` : ''}
+      <button class="btn ${hasContext ? '' : 'primary'}" data-act="ho-go" data-mode="new" ${tools.length ? '' : 'disabled'}>${state.output ? 'Print command' : 'Start empty'}</button>
+      ${hasContext ? `<button class="btn primary" id="ho-go-prompt" data-act="ho-go" data-mode="handoff" ${tools.length ? '' : 'disabled'}>${state.output ? 'Write handoff and print command' : 'Start with resume prompt'}</button>` : ''}
     </div>`);
   handoffUpdate();
 }
@@ -1461,7 +1474,7 @@ function handoffUpdate() {
   const hint = $('#ho-hint');
   if (hint) {
     hint.textContent = !picked
-      ? 'Nothing ticked: click Start empty, or tick what to include in the resume prompt.'
+      ? 'Select at least one item to include a resume prompt.'
       : t && !t.canPrompt
         ? `${t.label} has no opening-prompt flag: once it opens, type “read .airecall/HANDOFF.md”.`
         : '';
@@ -2022,6 +2035,7 @@ function presetRange(k) {
 }
 
 function showSummary() {
+  if (state.output) return;
   const { ready, missing } = startTools();
   const tools = [...ready].sort((a, b) => b.canPrompt - a.canPrompt || a.label.localeCompare(b.label));
   const pick = tools.find((t) => t.canPrompt) ?? tools[0];
@@ -2088,18 +2102,22 @@ function pickerGone() {
 }
 
 async function launch(body, label) {
+  if (state.launching) return;
+  state.launching = true;
   const r = await api('/api/launch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+  state.launching = false;
   if (!r) return pickerGone();
   if (!r.ok) {
     const msg = await errText(r);
     if (/needs the picker/.test(msg) && state.pick) return pickerGone();
-    return toast(msg ? `Could not start: ${msg}` : 'Could not start');
+    return toast(msg || 'Could not start');
   }
   const res = await r.json();
   closeModal();
-  if (body.where === 'here') { state.finished = true; clearInterval(state.pingTimer); }
-  if (body.where === 'here') {
-    document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
+  if (state.output || body.where === 'here') {
+    state.finished = true;
+    clearInterval(state.pingTimer);
+    document.body.innerHTML = `<div class="done"><div class="check">✓</div><h2>${state.output ? pickLabel() : esc(label)}</h2><p>Back to your terminal. The airecall server has stopped — you can close this tab.</p></div>`;
     setTimeout(() => window.close(), 400);
   } else if (res.note) toast(res.note);
   else if (res.prompted) toast(`Opening ${label} in a new window…`);
@@ -2113,6 +2131,7 @@ async function initPick() {
   try {
     const cfg = await (await api('/api/config')).json();
     state.pick = !!cfg.pick;
+    state.output = cfg.output;
     state.platform = cfg.platform;
     state.cleanable = Array.isArray(cfg.cleanable) ? cfg.cleanable : [];
     state.archiveDir = typeof cfg.archiveDir === 'string' ? cfg.archiveDir : '~/.airecall/archive';
@@ -2125,7 +2144,11 @@ async function initPick() {
   } catch {}
   if (!state.pick) return;
   document.body.classList.add('pick-mode');
-  $('.sidebar').insertAdjacentHTML('afterbegin', '<div class="pick-banner"><span>Choose a project → <b>Resume here</b> (or press Enter).</span><button type="button" class="pick-close" title="Cancel and stop the airecall server">Close</button></div>');
+  if (state.output) {
+    $('#summary-btn').hidden = true;
+    $('#new-btn').title = state.output === 'path' ? 'Choose a folder and print its path' : 'Print a new session command for any folder';
+  }
+  $('.sidebar').insertAdjacentHTML('afterbegin', `<div class="pick-banner"><span>Choose a project → <b>${pickLabel()}</b> (or press Enter).</span><button type="button" class="pick-close" title="Cancel and stop the airecall server">Close</button></div>`);
   $('.pick-close').addEventListener('click', closePick);
   // Heartbeat: lets the server notice a closed tab. Ping again as soon as a
   // throttled background tab becomes visible.
@@ -2287,7 +2310,7 @@ $('#modal').addEventListener('click', async (e) => {
     case 'np-go': {
       const pathVal = $('#np-path').value.trim();
       if (!pathVal) return toast('Choose a folder first');
-      const tool = $('#np-tool').value;
+      const tool = $('#np-tool')?.value;
       return launch({ action: 'new', path: pathVal, tool, where: b.dataset.where }, TOOL_LABEL[tool] ?? tool);
     }
     case 'sum-preset': {

@@ -10,7 +10,7 @@ import { buildHandoff, writeHandoff } from './handoff.ts';
 import { HANDOFF_PROMPT, TOOLS, isTool, onPath, startArgv } from './tools.ts';
 import { ASK_PROMPT, buildHistory, corpusInRange, historyMarkdown, makeRange, questionFile, summaryPrompt } from './history.ts';
 import { BusyError, loadSettings, saveSettings, summariesDir } from './store.ts';
-import { openTerminal, pickTerminal, terminalApps } from './terminal.ts';
+import { openTerminal, pickTerminal, terminalApps, TerminalLaunchError } from './terminal.ts';
 import { computeHealth, parseBudgets } from './health.ts';
 import { buildTrace, canTrace } from './trace.ts';
 import { writeInto } from './handoff.ts';
@@ -93,6 +93,8 @@ export interface ServerOptions {
   open: boolean;
   /** Pick mode: first project chosen in the UI is returned and the server shuts down. */
   pick?: boolean;
+  /** Explicit go --print / --path selections must return to the CLI without starting an agent. */
+  output?: 'command' | 'path';
 }
 
 /** What the picker hands back to the terminal: resume a session, or start a tool fresh / with a handoff. */
@@ -201,15 +203,23 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       return send(res, 200, fs.readFileSync(full), `${type}; charset=utf-8`);
     } catch (e: any) {
       if (e instanceof HttpError) return send(res, e.status, e.message);
+      if (e instanceof TerminalLaunchError) return send(res, 502, e.message);
       return send(res, 500, 'internal error'); // don't echo exception text
     }
   });
+
+  function finishPick(res: http.ServerResponse, choice: Choice, extra?: object) {
+    if (done) throw new HttpError(409, 'already chosen'); // a second click while the scan ran
+    done = true;
+    json(res, { ok: true, ...extra });
+    resolveChoice(choice);
+  }
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     const route = `${req.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/config':
-        return json(res, { pick: !!opts.pick, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null, cleanable: cleanableTools(), archiveDir: tildify(archiveDir()) });
+        return json(res, { pick: !!opts.pick, output: opts.output, version: version(), platform: process.platform, tools: catalogForUi(), terminals: terminalApps(), terminal: pickTerminal(loadSettings().terminal), terminalSet: loadSettings().terminal ?? null, cleanable: cleanableTools(), archiveDir: tildify(archiveDir()) });
       case 'POST /api/settings': {
         const body = await readJsonBody(req);
         if (body.terminal !== undefined && body.terminal !== null && !terminalApps().some((t) => t.id === body.terminal && t.installed)) throw new HttpError(400, 'unknown terminal');
@@ -230,11 +240,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           if (!s || s.archived || !validSessionId(s.id)) throw new HttpError(400, 'bad session');
         }
         if (!resumeCommand(p.path, s?.tool, s?.id)) throw new HttpError(400, 'unsafe path');
-        if (done) throw new HttpError(409, 'already chosen'); // a second click while the scan ran
-        done = true;
-        json(res, { ok: true });
-        resolveChoice({ path: p.path, project: p, kind: 'resume', sessionId: s?.id, tool: s?.tool });
-        return;
+        return finishPick(res, { path: p.path, project: p, kind: 'resume', sessionId: s?.id, tool: s?.tool });
       }
       case 'POST /api/pick-folder': {
         // native folder dialog on the user's own desktop; returns the chosen path (or nothing)
@@ -244,10 +250,17 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
       case 'POST /api/launch': {
         // "New project" (start a tool in any folder) or "Continue in…" (handoff to another tool)
         const body = await readJsonBody(req);
+        if (body.where !== 'here' && body.where !== 'window') throw new HttpError(400, 'bad where');
+        const where = opts.output ? 'here' : body.where;
+        if (where === 'here' && (!opts.pick || done)) throw new HttpError(400, '"here" needs the picker');
+        if (opts.output === 'path') {
+          if (body.action !== 'new' && body.action !== 'handoff') throw new HttpError(400, 'this picker only prints a path');
+          const { dir, project } = resolveNewDir(body, typeof body.id === 'string' ? (await getScan()).projects : []);
+          if (!validPath(dir) || isBundle(dir)) throw new HttpError(400, 'unsafe path');
+          return finishPick(res, { path: dir, project, kind: 'start' });
+        }
         if (!isTool(body.tool) || !TOOLS[body.tool]!.start) throw new HttpError(400, 'unknown tool');
         if (!onPath(TOOLS[body.tool]!.start![0]!)) throw new HttpError(400, `${TOOLS[body.tool]!.label} is not installed (${TOOLS[body.tool]!.start![0]} is not on PATH)`);
-        if (body.where !== 'here' && body.where !== 'window') throw new HttpError(400, 'bad where');
-        if (body.where === 'here' && (!opts.pick || done)) throw new HttpError(400, '"here" needs the picker');
         let dir: string, project: Project | undefined, handoff = false, prompt: string | undefined;
         if (body.action === 'new') {
           const got = resolveNewDir(body, typeof body.id === 'string' ? (await getScan()).projects : []);
@@ -277,7 +290,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           prompt = HANDOFF_PROMPT;
         } else if (body.action === 'ask') {
           // the question goes in ~/.airecall/asks/QUESTION.md; the agent gets the fixed ASK_PROMPT
-          if (body.where !== 'window') throw new HttpError(400, 'questions open in a new window');
+          if (where !== 'window') throw new HttpError(400, 'questions open in a new window');
           const q = typeof body.question === 'string' ? clean(body.question).trim() : '';
           if (!q || q.length > 4000) throw new HttpError(400, 'question must be 1-4000 characters');
           const d = summariesDir('asks');
@@ -287,7 +300,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           prompt = ASK_PROMPT;
         } else if (body.action === 'summary') {
           // an agent in ~/.airecall/summaries reads `airecall history` for the range and writes a report
-          if (body.where !== 'window') throw new HttpError(400, 'summaries open in a new window');
+          if (where !== 'window') throw new HttpError(400, 'summaries open in a new window');
           const r = makeRange({ from: str(body.from), to: str(body.to) });
           if (typeof r === 'string') throw new HttpError(400, r);
           const d = summariesDir();
@@ -299,15 +312,11 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         const argv = startArgv(body.tool, prompt);
         if (!argv) throw new HttpError(400, 'cannot build that command');
         const prompted = !prompt || !!TOOLS[body.tool]!.prompt;
-        if (body.where === 'window') {
-          const opened = openTerminal(dir, argv, loadSettings().terminal);
+        if (where === 'window') {
+          const opened = await openTerminal(dir, argv, loadSettings().terminal);
           return json(res, { ok: true, prompted, prompt, ...opened });
         }
-        if (done) throw new HttpError(409, 'already chosen');
-        done = true;
-        json(res, { ok: true, prompted, prompt });
-        resolveChoice({ path: dir, project, kind: 'start', tool: body.tool, handoff });
-        return;
+        return finishPick(res, { path: dir, project, kind: 'start', tool: body.tool, handoff }, { prompted, prompt });
       }
       case 'POST /api/close': {
         // Explicit cancel from the UI's Close button.
@@ -560,6 +569,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         if (!['folder', 'terminal', 'shell', 'vscode'].includes(body.app)) throw new HttpError(400, 'bad app');
         if (isBundle(p.path)) throw new HttpError(400, 'refusing to open an application bundle');
         if (body.app === 'terminal') {
+          if (opts.output) throw new HttpError(400, 'this picker only prints a selection');
           // "New window": a new terminal in the project, resuming the given session if any
           let s: Project['sessions'][number] | undefined;
           if (body.sessionId !== undefined) {
@@ -568,10 +578,11 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           }
           // nothing to resume: start a fresh session of the project's tool (its first one that is installed)
           const fresh = s ? undefined : [...p.tools, ...p.sessions.map((x) => x.tool)].find((t) => TOOLS[t]?.start && onPath(TOOLS[t]!.start![0]!));
-          return json(res, { ok: true, ...openTerminal(p.path, s ? resumeArgv(s.tool, s.id) : fresh ? startArgv(fresh) : undefined, loadSettings().terminal) });
+          const argv = s ? resumeArgv(s.tool, s.id) : fresh ? startArgv(fresh) : undefined;
+          return json(res, { ok: true, ...await openTerminal(p.path, argv, loadSettings().terminal) });
         }
         // "Open Terminal in Folder": a plain shell, nothing started
-        if (body.app === 'shell') return json(res, { ok: true, ...openTerminal(p.path, undefined, loadSettings().terminal) });
+        if (body.app === 'shell') return json(res, { ok: true, ...await openTerminal(p.path, undefined, loadSettings().terminal) });
         openWith(body.app, p.path);
         return json(res, { ok: true });
       }

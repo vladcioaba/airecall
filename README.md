@@ -184,7 +184,7 @@ Picker details: random free port per run. **Resume here** starts the agent (`cla
 `copilot --resume <id>` or `codex resume <id>`) in the project folder, attached to the terminal you
 ran `airecall` from; when you quit it you're back in your previous folder (or still in the project,
 with the optional shell function). **Resume in new window** opens another terminal window in the project
-and resumes the session there (**Start in new window** when there is nothing to resume), keeping the
+and resumes the session there (**Start new session…** defaults to a new window when there is nothing to resume), keeping the
 picker open. When a project has sessions from more than one CLI, both buttons (and Copy resume cmd)
 become menus that ask which one to resume, listing each tool's latest session; Enter opens that menu.
 **Continue in ▾** lists the installed tools to hand the project to (a new window, or *here* in the
@@ -195,8 +195,13 @@ New windows open in the terminal you started AI Recall from (Terminal, iTerm2, G
 Alacritty or Warp), else Terminal; on Windows, Windows Terminal, else PowerShell; on Linux `$TERMINAL`,
 else `x-terminal-emulator`. More → Terminal picks another installed one. Warp can't be told to run a
 command, so it opens in the folder with the command on your clipboard. On macOS the first resume asks
-permission to control Terminal (or iTerm2). **Close** or Ctrl+C cancels; a closed tab stops the picker about 2.5 minutes later.
-`airecall go --print` prints the command instead (e.g. `cd '/path' && claude --resume <id>`).
+permission to control Terminal (or iTerm2). If macOS blocks the command, check **System Settings →
+Privacy & Security → Automation** or choose another terminal. **Close** or Ctrl+C cancels. A closed
+tab stops the picker about 2.5 minutes later.
+
+`airecall go --print` prints the selected command (e.g. `cd '/path' && claude --resume <id>`).
+Choosing **Write handoff and print command** also writes `.airecall/HANDOFF.md`.
+`airecall go --path` prints only the folder path. Neither mode starts an agent.
 
 ## For AI agents
 
