@@ -3,6 +3,17 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.34 (2026-12-14)
+
+- **Handoffs** use original turn times for conversations imported into Codex. Importing an old
+  conversation no longer puts it ahead of more recent work.
+- **Picker** selections with `go --print` or `go --path` return the command or folder to your
+  terminal without launching an agent. Choosing a path requires no installed CLI.
+- **macOS** Terminal and iTerm2 receive the project folder for the window title before the agent
+  starts. If macOS blocks the launch, the dashboard shows the error and how to retry.
+- **Delete for good** shows the tool's reason for skipping a conversation even when the runtime
+  also prints a warning.
+
 ## 0.1.33 (2026-12-11)
 
 - **The terminal title shows the project:** an agent started in the terminal you ran `airecall` from
