@@ -91,7 +91,10 @@ async function readDb(file: string): Promise<Contribution[]> {
         if (prompt) turns.onPrompt(prompt);
         if (reply) turns.onReply(reply.t, reply.ts);
         Object.assign(s, turns.result());
-        if (prompt && !s.title) s.title = oneLine(redact(prompt), 80);
+        if (prompt && !s.title) {
+          s.title = oneLine(redact(prompt), 80);
+          s.titleFromPrompt = true;
+        }
       }
       const c = byPath.get(dir) ?? byPath.set(dir, { path: dir, tools: ['opencode'], sessions: [] }).get(dir)!;
       c.sessions!.push(s);

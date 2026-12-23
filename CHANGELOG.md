@@ -3,6 +3,24 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 0.1.35 (2026-12-23)
+
+- **Global**, a box at the top of the project list: memory notes, top-level memory and instruction
+  files, skills, MCP servers, agents, hooks and plugins that load in every project.
+- **Memory report** (`m`, or `airecall memory`): which notes reach the agent, which it opened, notes
+  missing from MEMORY.md, and the most used skills.
+- **Does memory help?** The report compares corrections, interruptions, failed tool calls and output per
+  request with and without the memory index in context, and shows whether you still bring up what a
+  feedback note says. A line above the numbers says whether the gap is more than chance.
+  *Ask an agent to judge…* hands the question to a tool you pick.
+- **Forked Claude Code sessions** no longer count their parent's tokens, tool calls and cost a second
+  time. Totals go down if you fork sessions.
+- **Prices** checked again (2026-12-23): Opus 5.6 and Sonnet 5.6 added, cache reads of Fable 5.1 and
+  Mythos 5.1 corrected. A Claude version newer than the table now shows no price instead of an older model's.
+- **Privacy:** untitled Goose and OpenCode sessions no longer write the start of a prompt to the index.
+- **Codex forks** keep their own id, so Resume opens the fork and not its parent.
+- **Tables:** headers of number columns line up with their numbers.
+
 ## 0.1.34 (2026-12-14)
 
 - **Handoffs** use original turn times for conversations imported into Codex. Importing an old

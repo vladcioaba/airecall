@@ -17,6 +17,7 @@ import { writeInto } from './handoff.ts';
 import { clean } from './util.ts';
 import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
+import { effectRows, effectVerdict, memoryReport } from './memory.ts';
 import { listMoves, planMove, resolveTarget, runMove, suggestNewHome, undoMove } from './move.ts';
 import { canDeleteSession, cleanableTools, listCleans, planClean, purgeClean, runClean, undoClean } from './clean.ts';
 import { archiveDir, archiveFromBin, archiveSessions, archivedMarkdown, defaultArchiveDir, deleteArchived, gitWarning, itemDir, listArchive, setArchiveDir, unarchive } from './archive.ts';
@@ -71,7 +72,7 @@ function detail(p: Project, projects: Project[] = []) {
     ...p,
     display: tildify(p.path),
     // events/turnMs feed `airecall health`; the page only needs the counts
-    sessions: p.sessions.map(({ events, turnMs, ...s }) => ({
+    sessions: p.sessions.map(({ events, turnMs, memoryUse, outcome, ...s }) => ({
       ...s,
       // the offered-skill names are long; the Skills tab gets them aggregated from /api/skills
       skills: s.skills && { ...s.skills, names: undefined },
@@ -349,6 +350,11 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
         const r = days ? makeRange({ days }) : undefined;
         if (typeof r === 'string') throw new HttpError(400, r);
         return json(res, computeHealth(scan.projects, r, parseBudgets(process.env.AIRECALL_BUDGET)));
+      }
+      case 'GET /api/memory': {
+        // memory, skills and what else every session loads; built from the scan, writes nothing
+        const r = memoryReport(await getScan());
+        return json(res, { ...r, effect: { ...r.effect, verdict: effectVerdict(r.effect), rows: effectRows(r.effect), projects: r.effect.projects.map((x) => ({ ...x, rows: effectRows(x) })) } });
       }
       case 'GET /api/trace': {
         const scan = await getScan();

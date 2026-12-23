@@ -125,6 +125,7 @@ function helpText(): string {
     sec('Health & cost', [
       ['airecall health [filter] [range] [--json]', 'tools, MCP servers, grouped failures, models, alerts'],
       ['airecall skills [words] [--unused|--updates|--deprecated|--removable] [--all] [--json]', 'your skills: use, on/off, context cost, updates, what to remove (--all: project skills too)'],
+      ['airecall memory [filter] [--json]', 'memory notes: which reach the agent, are opened, and seem to help; plus what loads globally'],
       ['airecall move <from> <to> [--sessions id,…|all] [--memory file,…|all] [--files] [--dry-run]', "move a project's Claude Code sessions and memory (--files: the folder too); backed up first"],
       ['airecall move --list | --undo <id>', 'recent moves; put one back'],
       ['airecall clean <folder> [--tool T | --items key,…|all] [--keep] [--yes]', 'delete sessions, agent folders (.claude…) and what the tools keep about a folder; --tool: one tool only, project folder left alone; --keep: copy the conversations to the archive first; backed up first'],
@@ -382,6 +383,15 @@ async function main(argv: string[]): Promise<void> {
       if (inv.thin)
         process.stdout.write(dim(`\nOnly ${inv.sessions} session${inv.sessions === 1 ? ' is' : 's are'} still on disk: too few to tell which skills you don't use, so none are suggested for removal as unused yet.\nClaude Code deletes transcripts after 30 days; add "cleanupPeriodDays": 365 to ~/.claude/settings.json to keep a year.\n`));
       else if (idle.length) process.stdout.write(dim(`\n${idle.length} never-used skill${idle.length === 1 ? '' : 's'} add ~${idle.reduce((n, r) => n + r.listTokens, 0)} tokens to every Claude Code session. Turn them off or remove them in \`airecall ui\` → More → Skills.\n`));
+      return;
+    }
+    case 'memory': {
+      const { memoryReport, memoryText } = await import('./memory.ts');
+      const scan = await scanAll();
+      const projects = filter ? matchProjects(scan, filter) : scan.projects;
+      if (filter && !projects.length) return fail(`no project matches "${filter}"`);
+      const r = memoryReport(scan, projects);
+      process.stdout.write(flags.has('--json') ? JSON.stringify(r, null, 2) + '\n' : memoryText(r));
       return;
     }
     case 'check': {

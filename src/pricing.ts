@@ -1,9 +1,10 @@
 /**
- * Anthropic first-party API list prices, USD per 1M tokens (snapshot 2026-11-03).
+ * Anthropic first-party API list prices, USD per 1M tokens (snapshot 2026-12-23).
  * Used only to ESTIMATE an API-equivalent cost from token counts. Subscription users
  * (Claude Pro/Max) don't pay per token, so treat these as "what this would cost on the API".
  * Cache write = 1.25 × input for the 5-minute TTL, 2 × input for the 1-hour TTL;
- * cache read = 0.1 × input unless listed.
+ * cache read = 0.1 × input unless listed. Haiku 5.5 costs more for prompts over 100k tokens; usage is
+ * kept per day, not per request, so its estimate uses the lower price.
  */
 interface Rate {
   input: number;
@@ -15,19 +16,26 @@ const RATES: [prefix: string, rate: Rate][] = [
   // longest/most specific prefixes first
   ['claude-fable-5-2', { input: 8, output: 40, cacheRead: 0.2 }],
   ['claude-mythos-5-2', { input: 8, output: 40, cacheRead: 0.2 }],
-  ['claude-fable-5-1', { input: 10, output: 50 }],
-  ['claude-mythos-5-1', { input: 10, output: 50 }],
+  ['claude-fable-5-1', { input: 10, output: 50, cacheRead: 0.25 }],
+  ['claude-mythos-5-1', { input: 10, output: 50, cacheRead: 0.25 }],
   ['claude-fable-5', { input: 10, output: 50 }],
   ['claude-mythos-5', { input: 10, output: 50 }],
+  ['claude-opus-5-6', { input: 4, output: 20, cacheRead: 0.2 }],
   ['claude-opus-5-5', { input: 4, output: 20, cacheRead: 0.2 }],
   ['claude-opus-5', { input: 5, output: 25 }],
   ['claude-opus-4-8', { input: 5, output: 25 }],
   ['claude-opus-4-7', { input: 5, output: 25 }],
   ['claude-opus-4-6', { input: 5, output: 25 }],
   ['claude-opus-4-5', { input: 5, output: 25 }],
+  ['claude-opus-4-1', { input: 15, output: 75 }],
+  ['claude-opus-4-0', { input: 15, output: 75 }],
   ['claude-opus-4', { input: 15, output: 75 }],
+  ['claude-sonnet-5-6', { input: 2, output: 10, cacheRead: 0.1 }],
   ['claude-sonnet-5-5', { input: 2, output: 10, cacheRead: 0.1 }],
   ['claude-sonnet-5', { input: 2, output: 10 }],
+  ['claude-sonnet-4-6', { input: 3, output: 15 }],
+  ['claude-sonnet-4-5', { input: 3, output: 15 }],
+  ['claude-sonnet-4-0', { input: 3, output: 15 }],
   ['claude-sonnet-4', { input: 3, output: 15 }],
   ['claude-3-7-sonnet', { input: 3, output: 15 }],
   ['claude-haiku-5-5', { input: 0.1, output: 0.5 }],
@@ -35,7 +43,7 @@ const RATES: [prefix: string, rate: Rate][] = [
   ['claude-3-5-haiku', { input: 0.8, output: 4 }],
 ];
 
-export const PRICING_AS_OF = '2026-11-03';
+export const PRICING_AS_OF = '2026-12-23';
 
 export interface Usage {
   input: number;
@@ -77,9 +85,10 @@ export function canonicalModel(model: string): string {
   return i > 0 ? m.slice(i) : m;
 }
 
+/** What may follow a known model's name: a date, `-v1:0`, `-latest`, `@…`, `[1m]`. Not `-7`: that is a newer model, price unknown. */
 export function rateFor(model: string): Rate | undefined {
   const m = canonicalModel(model);
-  return RATES.find(([prefix]) => m === prefix || m.startsWith(prefix + '-') || m.startsWith(prefix + '@') || m.startsWith(prefix + '['))?.[1];
+  return RATES.find(([prefix]) => m.startsWith(prefix) && /^(?:$|[@[]|-(?!\d{1,2}(?!\d)))/.test(m.slice(prefix.length)))?.[1];
 }
 
 /** Estimated USD, or undefined when the model has no known price (e.g. non-Anthropic models). */

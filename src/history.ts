@@ -496,7 +496,7 @@ export function timesheetText(h: History): string {
 export const ASK_PROMPT =
   'Read QUESTION.md in this folder and answer it. To look at my AI coding history run these read-only commands: ' +
   'airecall history --period PERIOD or --from DATE --to DATE / airecall search WORDS --period PERIOD / airecall health --period PERIOD / ' +
-  'airecall timesheet --period PERIOD / airecall trace SESSION. Periods look like last-week or 3m or q3. Save your answer as ANSWER.md in this folder.';
+  'airecall timesheet --period PERIOD / airecall trace SESSION / airecall memory. Periods look like last-week or 3m or q3. Save your answer as ANSWER.md in this folder.';
 
 export function questionFile(question: string, now = Date.now()): string {
   const d = new Date(now);

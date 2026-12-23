@@ -68,6 +68,7 @@ async function load(refresh = false) {
     if (data.errors?.length) toast('Some sources failed: ' + data.errors.join('; '));
     renderChips();
     renderList();
+    loadGlobal();
     let hash = '';
     try { hash = decodeURIComponent(location.hash.slice(1)); } catch {} // a bad % escape: start on the list
     const [hid, htab, hsess] = hash.split('/');
@@ -75,6 +76,8 @@ async function load(refresh = false) {
     else if (hid === 'health') showHealth(htab === undefined ? 30 : Number(htab) || 0);
     else if (hid === 'more') showMore();
     else if (hid === 'skills') showSkills();
+    else if (hid === 'memory') showMemory(htab);
+    else if (hid === 'setup') showMemory('setup');
     else if (hid === 'discover' && !refresh) showDiscover();
     else if (hid === 'new' && !refresh) showNewProject();
     else if (hid === 'summary' && !refresh) showSummary();
@@ -470,18 +473,20 @@ function renderTrace(show) {
 // ---------- sidebar header buttons: one view at a time ----------
 function pressNav(id) {
   for (const b of ['stats-btn', 'health-btn', 'skills-btn', 'more-btn']) $('#' + b).setAttribute('aria-pressed', String(b === id));
+  if (id !== 'memory') document.querySelectorAll('#global-list button').forEach((b) => b.removeAttribute('aria-current'));
 }
 
 // ---------- more: discover CLIs, about, command line tips, shortcuts ----------
 const REPO = 'https://github.com/vladcioaba/airecall';
 const AGENT_SNIPPET = 'AI Recall (airecall) shows my past AI coding sessions, read-only and local. airecall history --period last-week: what I worked on, as Markdown. airecall search "<words>" --period 3m: past prompts, memory and sessions. airecall health: failing tools and MCP servers. Add --json for data; airecall help lists the rest.';
-const MORE_KEYS = [['/', 'search projects'], ['↑ ↓', 'move between projects'], ['r', 'rescan'], ['s', 'usage & cost'], ['h', 'agent health'], ['k', 'skills'], ['?', 'this page'], ['Esc', 'leave search · close a dialog']];
+const MORE_KEYS = [['/', 'search projects'], ['↑ ↓', 'move between projects'], ['r', 'rescan'], ['s', 'usage & cost'], ['h', 'agent health'], ['k', 'skills'], ['m', 'memory report'], ['?', 'this page'], ['Esc', 'leave search · close a dialog']];
 const MORE_CMDS = [
   ['airecall help', 'every command, ranges and examples'],
   ['airecall summarize last-month', 'an AI tool writes up a period of your work'],
   ['airecall history --period last-week', 'what you worked on, as Markdown'],
   ['airecall skills --removable', 'skills you could remove, and why'],
   ['airecall skills --updates', 'plugins and skill checkouts with a newer version on disk'],
+  ['airecall memory', 'memory notes: which reach the agent, are opened, and seem to help'],
   ['airecall health', 'failing tools, MCP servers, loops, alerts'],
   ['airecall check', 'exit code 1 when an alert fires (for cron or CI)'],
   ['airecall export --format otel > traces.json', 'sessions as OpenTelemetry traces'],
@@ -752,6 +757,173 @@ function confirmPluginUninstall(pluginId) {
     <div class="modal-actions"><button class="btn danger" data-act="skill-uninstall-go" data-plugin="${esc(pluginId)}">Uninstall</button><button class="btn" data-act="close-modal">Cancel</button></div>`);
 }
 
+// ---------- memory: what every session knows, which notes are used, whether they seem to help ----------
+const MEM_TABS = [['report', 'Report'], ['notes', 'Notes'], ['global', 'Top-level']];
+const VERDICT = {
+  holding: ['has not come up again', 'You brought this up before the note was saved, and not since'],
+  less: ['comes up less often', 'Your prompts bring it up at most half as often as before'],
+  repeated: ['may still come up', 'Prompts after saving still bring it up: check the examples, the note may be ignored or unclear'],
+  silent: ['no evidence', 'Never came up in a prompt, before or after saving, so there is nothing to judge by'],
+  early: ['too early', 'Fewer than 20 prompts in this project since it was saved'],
+};
+const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+async function fetchMemory() {
+  const r = await api('/api/memory').catch(() => null);
+  return r?.ok ? await r.json() : null;
+}
+
+/** The "Global" box at the top of the project list. */
+async function loadGlobal() {
+  const d = await fetchMemory();
+  if (!d) return;
+  state.memory = d;
+  const g = d.global;
+  const rows = [
+    ['report', 'Memory report', d.effect.verdict.title.toLowerCase()],
+    ['notes', 'Memory notes', `${d.totals.notes} in ${count(d.totals.projects, 'project')}`],
+    ['global', 'Top-level memory', g.files.length ? count(g.files.length, 'file') : 'none'],
+    ['skills', 'Skills', `${d.skills.total} · ${d.skills.used} used`],
+    ['setup', 'MCP · agents · hooks · plugins', `${g.mcp.length} · ${g.agents.length} · ${g.hooks.length} · ${g.plugins.length}`],
+  ];
+  $('#global-list').innerHTML = rows.map(([go, l, v]) => `<li><button data-go="${go}">${esc(l)}<span class="v">${esc(v)}</span></button></li>`).join('');
+  const box = $('#global-box');
+  if (box.hidden) {
+    let open = true;
+    try { open = localStorage.getItem('globalBox') !== '0'; } catch {}
+    box.open = open;
+    box.hidden = false;
+  }
+  if (state.view === 'memory') renderMemory();
+}
+
+async function showMemory(tab) {
+  state.view = 'memory';
+  state.selected = null;
+  state.memTab = tab === 'setup' || MEM_TABS.some(([k]) => k === tab) ? tab : 'report';
+  document.querySelectorAll('.item').forEach((el) => el.setAttribute('aria-selected', 'false'));
+  pressNav('memory');
+  document.querySelector('.app').classList.add('has-detail');
+  history.replaceState(null, '', state.memTab === 'setup' ? '#setup' : '#memory/' + state.memTab);
+  if (!state.memory) {
+    $('#detail').innerHTML = '<div class="wrap"><p class="muted">Reading memory…</p></div>';
+    state.memory = await fetchMemory();
+    if (state.view !== 'memory') return;
+    if (!state.memory) { $('#detail').innerHTML = '<div class="wrap"><p class="muted">Could not read the memory report.</p></div>'; return; }
+  }
+  renderMemory();
+  $('#detail').scrollTop = 0; // a new page starts at its top
+}
+
+function renderMemory() {
+  const d = state.memory;
+  const tab = state.memTab;
+  document.querySelectorAll('#global-list button').forEach((b) => {
+    if (b.dataset.go === tab) b.setAttribute('aria-current', 'true');
+    else b.removeAttribute('aria-current');
+  });
+  if (tab === 'setup') {
+    $('#detail').innerHTML = `
+  <div class="wrap">
+    <button class="btn back" data-act="back">← Projects</button>
+    <div class="title-row"><div><h2>Setup</h2><div class="path">MCP servers, agents, hooks and plugins your AI tools load in every project</div></div></div>
+    ${setupPage(d.global)}
+  </div>`;
+    return;
+  }
+  const body = tab === 'notes' ? memNotes(d) : tab === 'global' ? memGlobal(d) : memReport(d);
+  $('#detail').innerHTML = `
+  <div class="wrap">
+    <button class="btn back" data-act="back">← Projects</button>
+    <div class="title-row">
+      <div><h2>Memory</h2><div class="path">what your AI tools remember, and whether it is used · read from local files, nothing leaves your machine</div></div>
+      <div class="actions"><button class="btn" data-act="mem-ask" title="Opens the Ask box with a question filled in. The tool you pick reads your history, which goes to its model.">Ask an agent to judge…</button></div>
+    </div>
+    <nav class="seg skill-tabs" role="tablist" aria-label="Memory">${MEM_TABS.map(([k, l]) => `<button role="tab" data-act="mem-tab" data-t="${k}" aria-pressed="${tab === k}" aria-selected="${tab === k}">${l}</button>`).join('')}</nav>
+    ${body}
+  </div>`;
+}
+
+const ofCount = (n, d) => (d ? `<div class="s-sub">${n} of ${fmt(d)}</div>` : '');
+const memVal = (v, unit) => (v == null ? '—' : unit === '%' ? pct(v) : compact(Math.round(v)));
+
+function memReport(d) {
+  const t = d.totals, e = d.effect, s = d.skills;
+  const judged = d.notes.filter((n) => n.again);
+  const by = countBy(judged, (n) => n.again.verdict);
+  const flagged = judged.filter((n) => n.again.verdict === 'repeated');
+  const unindexed = d.notes.filter((n) => !n.indexed);
+  return `
+    <div class="stats">
+      ${stat('Notes', t.notes, `in ${count(t.projects, 'project')}`)}
+      ${stat('Reached sessions', `${t.sessionsWithMemory} of ${t.sessions}`, 'had a memory index in context')}
+      ${stat('Notes opened', t.opened, 'at least once, in sessions on disk')}
+      ${stat('Skills used', `${s.used} of ${s.total}`, `list costs ~${compact(s.listTokens)} tokens per session`)}
+    </div>
+
+    <h3 class="section-title">Effect on output</h3>
+<div class="card verdict"><b>${esc(e.verdict.title)}.</b> ${esc(e.verdict.text)}</div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th></th><th class="num">With memory</th><th class="num">Without</th></tr></thead>
+      <tbody><tr><td>Requests compared</td><td class="num">${e.with.requests}</td><td class="num">${e.without.requests}</td></tr>
+      ${e.rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${memVal(r.with, r.unit)}${ofCount(r.withN, r.withOf)}</td><td class="num">${memVal(r.without, r.unit)}${ofCount(r.withoutN, r.withoutOf)}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <p class="note">Claude Code only, and only projects that have both kinds of request. This shows a difference, not its cause: "without" is mostly the start of a project, before its first note, when the work is different too. "Corrected" counts prompts that open like a correction ("no, …", "still broken", "I told you …"), in English.</p>
+    ${e.projects.length ? `<h3 class="section-title">By project</h3><div class="card table-wrap"><table>
+      <thead><tr><th>Project</th><th class="num">Requests with / without</th><th class="num">Corrected</th><th class="num">Tool failures</th><th class="num">Output / request</th></tr></thead>
+      <tbody>${e.projects.map((p) => {
+        const pair = (r) => `${memVal(r.with, r.unit)} / ${memVal(r.without, r.unit)}`;
+        return `<tr data-id="${esc(p.id)}" style="cursor:pointer"><td>${esc(p.name)}${p.thin ? ' <span class="tag" title="Under 30 requests on one side">little data</span>' : ''}</td><td class="num">${p.with.requests} / ${p.without.requests}</td><td class="num">${pair(p.rows[0])}</td><td class="num">${pair(p.rows[3])}</td><td class="num">${pair(p.rows[4])}</td></tr>`;
+      }).join('')}</tbody></table></div>` : ''}
+
+    <h3 class="section-title">Did you have to say it again?</h3>
+    ${judged.length ? `<p class="small muted">${count(judged.length, 'feedback or user note')}: ${Object.keys(VERDICT).filter((k) => by[k]).map((k) => `<span title="${esc(VERDICT[k][1])}">${by[k]} ${esc(VERDICT[k][0])}</span>`).join(' · ')}. Matched on shared words, so read the prompts before you trust it.</p>` : '<p class="muted">No feedback or user notes to judge yet.</p>'}
+    ${flagged.length ? noteTable(flagged) : ''}
+
+    ${unindexed.length ? `<h3 class="section-title">Notes the agent is not told about · ${unindexed.length}</h3><p class="small muted">MEMORY.md has no link to them, and only MEMORY.md is loaded.</p>${noteTable(unindexed)}` : ''}
+    ${d.problems.length ? `<h3 class="section-title">Index problems</h3><ul class="small">${d.problems.map((p) => `<li><b>${esc(p.project)}</b>: ${esc(p.text)}</li>`).join('')}</ul>` : ''}
+
+    <h3 class="section-title">Most used skills</h3>
+    <div class="card table-wrap"><table><thead><tr><th>Skill</th><th class="num">Used</th><th class="num">Sessions</th><th class="num">Last</th></tr></thead>
+      <tbody>${s.top.map((k) => `<tr><td class="mono">${esc(k.name)}</td><td class="num">${k.uses}</td><td class="num">${k.sessions}</td><td class="num">${k.lastUsed ? rel(k.lastUsed) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No session used a skill yet.</td></tr>'}</tbody></table></div>
+    <p><button class="btn small" data-act="skills">All skills…</button> <span class="small muted">${s.thin ? 'Too few sessions to say which are never used.' : `${s.idle} listed in every session and never used.`}</span></p>`;
+}
+
+function noteTable(notes) {
+  return `<div class="card table-wrap"><table class="wide">
+    <thead><tr><th>Note</th><th class="num" title="Sessions that had this note's line in context since it was saved">Reached</th><th class="num" title="Times an agent opened the note itself">Opened</th><th class="num">~Tokens</th><th>Since it was saved</th></tr></thead>
+    <tbody>${notes.map((n) => `<tr>
+      <td><div class="s-title"><span class="mono">${esc(n.name)}</span> <span class="tag">${esc(n.type ?? 'other')}</span>${n.indexed ? '' : ' <span class="tag t-remove" title="MEMORY.md has no link to it">not in index</span>'}</div>${n.description ? `<div class="s-sub">${esc(trunc(n.description, 180))}</div>` : ''}<div class="s-sub"><button class="btn small" data-act="mem-project" data-p="${esc(n.projectId)}">${esc(n.project)}</button> saved ${rel(n.saved)}</div></td>
+      <td class="num">${n.reached || '—'}</td>
+      <td class="num">${n.opened || '—'}${n.lastOpened ? `<div class="s-sub">${rel(n.lastOpened)}</div>` : ''}</td>
+      <td class="num">${n.tokens}</td>
+      <td>${n.again ? `<span title="${esc(VERDICT[n.again.verdict][1])}">${esc(VERDICT[n.again.verdict][0])}</span><div class="s-sub">${n.again.before} of ${n.again.beforeOf} prompts before · ${n.again.after} of ${n.again.afterOf} after</div>${n.again.examples.length ? `<ul class="again">${n.again.examples.map((x) => `<li>${rel(x.ts)}: ${esc(x.text)}</li>`).join('')}</ul>` : ''}` : '<span class="faint">—</span>'}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+function memNotes(d) {
+  if (!d.notes.length) return empty('No memory notes yet.', 'Claude Code saves them in ~/.claude/projects/<encoded-path>/memory/.');
+  return `<p class="note">Most opened first. "Reached" and "Opened" cover the Claude Code sessions still on disk; Claude Code deletes transcripts after 30 days, so an old note can show no use.</p>${noteTable(d.notes)}`;
+}
+
+const toolBadge = (t) => `<span class="badge ${esc(t)}">${esc(TOOL_SHORT[t] ?? t)}</span>`;
+
+function memGlobal(d) {
+  const files = d.global.files;
+  if (!files.length) return empty('No top-level memory.', 'Tools load these in every project: ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md, …');
+  return `<p class="note">Instruction files load in every project. A Claude Code agent's own memory (~/.claude/agent-memory) loads when that agent runs.</p>
+    <div class="mem-grid">${files.map((f) => `<details class="card mem"><summary>${toolBadge(f.tool)}<span class="mname">${esc(f.name)}</span><span class="mtime">${rel(f.mtime)}</span><span class="mdesc">${esc(f.shown)} · ~${compact(Math.round(f.size / 4))} tokens</span></summary><div class="md">${f.link ? '<p class="muted">This is a link, so AI Recall does not open it.</p>' : md(f.content ?? '')}</div></details>`).join('')}</div>`;
+}
+
+function setupPage(g) {
+  const table = (title, head, rows, none) => `<h3 class="section-title">${title} · ${rows.length}</h3>${rows.length ? `<div class="card table-wrap"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<p class="muted small">${none}</p>`}`;
+  return `
+    ${table('MCP servers', ['Server', 'Tool', 'Calls'], g.mcp.map((m) => `<tr><td class="mono">${esc(m.name)}</td><td>${toolBadge(m.tool)}</td><td>${m.calls ? `${m.calls} in ${count(m.sessions, 'session')}` : '<span class="faint">none seen</span>'}</td></tr>`), 'None set up for all projects.')}
+    ${table('Agents', ['Agent', 'Tool', 'Description'], g.agents.map((a) => `<tr><td class="mono">${esc(a.name)}</td><td>${toolBadge(a.tool)}</td><td class="muted">${esc(a.description ?? '')}</td></tr>`), 'No agents in your home folder.')}
+    ${table('Claude Code hooks', ['Event', 'Command'], g.hooks.map((h) => `<tr><td>${esc(h.event)}</td><td class="mono">${esc(h.command)}</td></tr>`), 'None in ~/.claude/settings.json.')}
+    ${table('Claude Code plugins', ['Plugin', 'Status'], g.plugins.map((p) => `<tr><td class="mono">${esc(p.id)}</td><td>${p.enabled ? 'on' : 'off'}</td></tr>`), 'None.')}`;
+}
+
 // ---------- agent health (Sentry-style, local) ----------
 const pct = (x) => (x * 100 >= 10 ? (x * 100).toFixed(0) : (x * 100).toFixed(1)) + '%';
 async function showHealth(days = state.healthDays ?? 30) {
@@ -887,7 +1059,7 @@ async function showStats(days = state.statsDays) {
       ${stat('Sessions', t.sessions, `${st.byProject.length} projects`)}
       ${t.premiumRequests ? stat('Copilot', t.premiumRequests, 'premium requests') : ''}
     </div>
-    <p class="note">Subscriptions (Claude Pro/Max, Copilot) don't bill per token — this is what the same usage would cost on the API.${t.unpricedTokens ? ` ${compact(t.unpricedTokens)} tokens ran on non-Anthropic models and are not priced.` : ''}</p>
+    <p class="note">Subscriptions (Claude Pro/Max, Copilot) don't bill per token — this is what the same usage would cost on the API.${t.unpricedTokens ? ` ${compact(t.unpricedTokens)} tokens ran on models with no known price and are not in the cost.` : ''}</p>
 
     <h3 class="section-title">Daily cost (estimated)</h3>
     <div class="card">
@@ -1108,6 +1280,13 @@ $('#sort').addEventListener('change', (e) => {
 $('#stats-btn').addEventListener('click', () => showStats());
 $('#health-btn').addEventListener('click', () => showHealth());
 $('#skills-btn').addEventListener('click', () => showSkills());
+$('#global-list').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.go === 'skills') showSkills('usage');
+  else showMemory(b.dataset.go);
+});
+$('#global-box').addEventListener('toggle', (e) => { try { localStorage.setItem('globalBox', e.target.open ? '1' : '0'); } catch {} });
 $('#bin-btn').addEventListener('click', () => showBin());
 $('#archive-btn').addEventListener('click', () => showArchive());
 $('#chips').addEventListener('click', (e) => {
@@ -1156,6 +1335,15 @@ $('#detail').addEventListener('click', async (e) => {
   if (!b || b.disabled) return;
   const p = state.detail;
   switch (b.dataset.act) {
+    case 'mem-tab': return showMemory(b.dataset.t);
+    case 'mem-project': state.tab = 'memory'; return select(b.dataset.p);
+    case 'mem-ask': {
+      showSummary();
+      const q = $('#ask-q');
+      if (!q) return;
+      q.value = 'Run airecall memory. For each feedback note, look in my history for sessions after it was saved and judge whether the agent followed it: followed, ignored, or no evidence, with the date and the prompt that shows it. Then list the notes to rewrite, merge or delete.';
+      return q.focus();
+    }
     case 'back':
       document.querySelector('.app').classList.remove('has-detail');
       break;
@@ -1284,6 +1472,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 's' && !e.metaKey && !e.ctrlKey) showStats();
   else if (e.key === 'h' && !e.metaKey && !e.ctrlKey) showHealth();
   else if (e.key === 'k' && !e.metaKey && !e.ctrlKey) showSkills();
+  else if (e.key === 'm' && !e.metaKey && !e.ctrlKey) showMemory();
   else if (e.key === 'b' && !e.metaKey && !e.ctrlKey) showBin();
   else if (e.key === 'a' && !e.metaKey && !e.ctrlKey) showArchive();
   else if (e.key === 'u' && !e.metaKey && !e.ctrlKey && state.lastBinned) cleanUndo(state.lastBinned); // cleared once it worked: u again retries

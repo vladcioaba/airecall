@@ -82,7 +82,10 @@ async function readDb(): Promise<Contribution[]> {
         if (prompt) turns.onPrompt(prompt);
         if (reply) turns.onReply(reply.t, reply.ts);
         Object.assign(s, turns.result());
-        if (!s.title && prompt) s.title = oneLine(redact(prompt), 80);
+        if (!s.title && prompt) {
+          s.title = oneLine(redact(prompt), 80);
+          s.titleFromPrompt = true;
+        }
       }
       const c = byPath.get(cwd) ?? byPath.set(cwd, { path: cwd, tools: ['goose'], sessions: [] }).get(cwd)!;
       c.sessions!.push(s);

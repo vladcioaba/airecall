@@ -5,6 +5,8 @@ export interface Session {
   tool: Tool;
   id: string;
   title?: string;
+  /** the title is the opening words of a prompt, so it is not written to the index */
+  titleFromPrompt?: boolean;
   firstPrompt?: string;
   start?: number; // epoch ms
   end?: number;
@@ -49,6 +51,31 @@ export interface Session {
   turnMs?: number[];
   /** Skills the session used (and, for Claude Code, the skills it was offered). */
   skills?: SessionSkills;
+  /** Claude Code: memory notes and instruction files, by path: put in context, opened, written. Not persisted. */
+  memoryUse?: Record<string, MemoryUse>;
+  /** Claude Code: how requests went with the memory index in context, and without it. Not persisted. */
+  outcome?: { with: Outcome; without: Outcome };
+}
+
+export interface MemoryUse {
+  loads: number;
+  reads: number;
+  writes: number;
+  lastLoad?: number;
+  lastRead?: number;
+  firstWrite?: number;
+}
+
+export interface Outcome {
+  requests: number;
+  /** prompts that open by correcting the agent ("no, …", "still broken", "I told you …") */
+  corrections: number;
+  interrupts: number;
+  denied: number;
+  calls: number;
+  errors: number;
+  /** output tokens */
+  output: number;
 }
 
 /** One skill's use in a session: called by the agent (skill tool, or it read the SKILL.md) or typed by you as /name. */

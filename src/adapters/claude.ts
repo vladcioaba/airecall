@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Contribution, MemoryFile, Prompt, Session } from '../types.ts';
+import type { Contribution, MemoryFile, MemoryUse, Outcome, Prompt, Session } from '../types.ts';
 import { validSessionId } from '../resume.ts';
 import {
   HOME, addDaily, clean, dict, eachJsonl, encodeClaudePath, join, num, oneLine, parseFrontmatter, pidAlive, readJson, readText, readdir, redact,
   safeKey, skillName, stat, str, text, toMs,
-  Activity, ToolTracker, Turns, resultText,
+  Activity, DENIED, ToolTracker, Turns, isCorrection, memoryTouch, resultText,
 } from '../util.ts';
 
 const ROOT = join(HOME, '.claude');
@@ -20,15 +20,23 @@ export async function scanClaude(): Promise<Contribution[]> {
   const encodedToPath = new Map<string, string>(); // encoded dir -> real path
 
   // 1) Transcripts (real cwd is inside each record; folder names are lossy)
-  for (const dir of readdir(PROJECTS)) {
-    const full = join(PROJECTS, dir);
-    for (const f of readdir(full)) {
-      if (!f.endsWith('.jsonl')) continue;
-      const s = await parseTranscript(join(full, f));
-      if (!s) continue;
-      // subagent transcripts live in <session>/subagents/*.jsonl and bill to the parent session
-      const subDir = join(full, f.replace(/\.jsonl$/, ''), 'subagents');
-      for (const sf of readdir(subDir)) if (sf.endsWith('.jsonl')) await parseTranscript(join(subDir, sf), s);
+  const files = readdir(PROJECTS).flatMap((dir) => readdir(join(PROJECTS, dir)).filter((f) => f.endsWith('.jsonl')).map((f) => ({ dir, f, file: join(PROJECTS, dir, f) })));
+  // A forked session starts with a copy of its parent's records. Oldest file first, so a copied record
+  // counts for the session it came from, and only once.
+  const owner = new Map<string, string>();
+  const parsed = new Map<string, Parsed>();
+  const born = new Map(files.map(({ file }) => { const st = stat(file); return [file, st?.birthtimeMs || st?.mtimeMs || 0]; }));
+  for (const { file } of [...files].sort((a, b) => born.get(a.file)! - born.get(b.file)!)) {
+    const s = await parseTranscript(file, owner);
+    if (!s) continue;
+    // subagent transcripts live in <session>/subagents/*.jsonl and bill to the parent session
+    const subDir = join(file.replace(/\.jsonl$/, ''), 'subagents');
+    for (const sf of readdir(subDir)) if (sf.endsWith('.jsonl')) await parseTranscript(join(subDir, sf), owner, s);
+    parsed.set(file, s);
+  }
+  for (const { dir, file } of files) {
+    const s = parsed.get(file);
+    if (s) {
       finishSkills(s);
       Object.assign(s.session, s.tracker.result(), { activeDaily: s.activity.result() });
       if (s.skills.names.size && s.session.skills) {
@@ -39,7 +47,8 @@ export async function scanClaude(): Promise<Contribution[]> {
         s.session.skills = { used: {}, offered: s.skills.names.size, listTokens: Math.round(s.skills.chars / 4), names: [...s.skills.names] };
       // cost-state is a snapshot Claude Code writes now and then; once the session (or a subagent)
       // used the API after it, it undercounts, and the token estimate is the better number
-      if (s.costStale || !(num(s.session.costUSD) > 0)) delete s.session.costUSD;
+      // a fork's snapshot also carries its parent's cost
+      if (s.costStale || s.copied || !(num(s.session.costUSD) > 0)) delete s.session.costUSD;
       encodedToPath.set(dir, s.cwd);
       out.push({ path: s.cwd, tools: ['claude'], sessions: [s.session] });
     }
@@ -176,6 +185,8 @@ interface Parsed {
   costAt?: number;
   /** API usage was recorded after the snapshot */
   costStale?: boolean;
+  /** some records are another session's (a fork): not counted again */
+  copied?: boolean;
   /** skills offered in the transcript's skill listings, their size, and /commands you typed */
   skills: { names: Set<string>; chars: number; typed: Map<string, { n: number; last?: number }>; invoked: Map<string, number | undefined> };
 }
@@ -209,8 +220,9 @@ function apiError(content: unknown): string {
 /**
  * Parse one transcript. With `parent`, it's a subagent transcript: usage, tool calls and models
  * are added to the parent session (de-duplicated by message id); prompts/title are ignored.
+ * `owner`: which session each record was first seen in, over the whole scan.
  */
-async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | undefined> {
+async function parseTranscript(file: string, owner: Map<string, string>, parent?: Parsed): Promise<Parsed | undefined> {
   let cwd = '';
   const fileId = path.basename(file, '.jsonl');
   if (!parent && !validSessionId(fileId)) return undefined; // ids become shell arguments later
@@ -230,12 +242,23 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
   const tracker = parent?.tracker ?? new ToolTracker();
   const activity = parent?.activity ?? new Activity();
   const turns = parent ? undefined : new Turns();
-  const p: Pick<Parsed, 'costAt' | 'costStale'> = parent ?? {};
+  const p: Pick<Parsed, 'costAt' | 'costStale' | 'copied'> = parent ?? {};
   const skills: Parsed['skills'] = parent?.skills ?? { names: new Set(), chars: 0, typed: new Map(), invoked: new Map() };
   let lastTs: number | undefined;
+  const memUse: Record<string, MemoryUse> = (s.memoryUse ??= dict());
+  const touched = (file: string) => (memUse[path.normalize(clean(file)).slice(0, 1000)] ??= { loads: 0, reads: 0, writes: 0 });
+  const side = (): Outcome => ({ requests: 0, corrections: 0, interrupts: 0, denied: 0, calls: 0, errors: 0, output: 0 });
+  // the main conversation only: a subagent has its own context
+  const outcome = parent ? undefined : (s.outcome = { with: side(), without: side() });
+  let context = outcome?.without; // until the memory index is put in context
 
   await eachJsonl(file, (o) => {
     const ts = toMs(o.timestamp);
+    const rid = (o.type === 'assistant' ? str(o.message?.id) : undefined) ?? str(o.uuid);
+    if (rid && !owner.has(rid)) owner.set(rid, s.id);
+    const copied = !!rid && owner.get(rid) !== s.id;
+    if (copied) p.copied = true;
+    const now = copied ? undefined : context;
     if (ts) {
       lastTs = ts;
       s.start = Math.min(s.start ?? ts, ts);
@@ -245,7 +268,7 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
       // subagents: their model calls and tool results; prompts and titles belong to the main session
       if (o.type !== 'assistant' && o.type !== 'user') return;
     } else {
-      activity.tick(ts);
+      if (!copied) activity.tick(ts);
       if (!cwd) cwd = str(o.cwd) ?? '';
       const branch = str(o.gitBranch);
       if (branch && branch !== 'HEAD') s.branch = clean(branch).slice(0, 200);
@@ -257,6 +280,16 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
       case 'attachment': {
         // the skills Claude Code offered the agent: a full list, then additions (isInitial: false)
         const a = o.attachment;
+        if (a?.type === 'instructions') {
+          for (const f of Array.isArray(a.files) ? a.files.slice(0, 200) : []) {
+            if (typeof f?.path !== 'string' || !f.path) continue;
+            const u = touched(f.path);
+            u.loads++;
+            if (ts) u.lastLoad = ts;
+            if (f.type === 'AutoMem' && typeof f.content === 'string' && f.content.trim() && outcome) context = outcome.with;
+          }
+          break;
+        }
         // skills loaded in this session, re-attached after a compaction (a backstop for the Skill calls)
         if (a?.type === 'invoked_skills') {
           for (const x of Array.isArray(a.skills) ? a.skills.slice(0, 200) : []) {
@@ -294,13 +327,21 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         break;
       case 'user': {
         const c = o.message?.content;
-        for (const b of Array.isArray(c) ? c : []) if (b?.type === 'tool_result') tracker.end(b.tool_use_id, ts, b.is_error === true, b.content);
+        for (const b of Array.isArray(c) ? c : []) {
+          if (b?.type !== 'tool_result') continue;
+          if (!copied) tracker.end(b.tool_use_id, ts, b.is_error === true, b.content);
+          if (now && b.is_error === true) {
+            if (DENIED.test(resultText(b.content))) now.denied++;
+            else now.errors++;
+          }
+        }
         if (o.isSidechain || parent) break;
         const txt = typeof c === 'string' ? c : Array.isArray(c) ? c.find((b: any) => b?.type === 'text')?.text : undefined;
         const isToolResult = Array.isArray(c) && c.some((b: any) => b?.type === 'tool_result');
         if (isToolResult) turns?.touch(ts);
-        if (typeof txt === 'string' && txt.startsWith('[Request interrupted')) tracker.event({ kind: 'interrupted', text: 'interrupted by you', ts });
-        if (typeof txt === 'string' && txt.startsWith('<command-')) {
+        if (!copied && typeof txt === 'string' && txt.startsWith('[Request interrupted')) tracker.event({ kind: 'interrupted', text: 'interrupted by you', ts });
+        if (now && typeof txt === 'string' && txt.startsWith('[Request interrupted')) now.interrupts++;
+        if (!copied && typeof txt === 'string' && txt.startsWith('<command-')) {
           // a /command you typed: <command-name>/review</command-name> (a skill if the session offered one by that name)
           const cmd = skillName(/<command-name>([^<]{1,130})<\/command-name>/.exec(txt)?.[1]);
           if (cmd && (skills.typed.has(cmd) || skills.typed.size < 200)) {
@@ -309,6 +350,10 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
             if (ts) t.last = ts;
             skills.typed.set(cmd, t);
           }
+        }
+        if (now && !isToolResult && !o.isMeta && !o.isCompactSummary && typeof txt === 'string' && txt.trim() && !/^(<|\[Request interrupted)/.test(txt)) {
+          now.requests++;
+          if (isCorrection(txt)) now.corrections++;
         }
         if (!isToolResult && !o.isMeta && !o.isCompactSummary) turns?.onPrompt(txt, ts, false); // prompt list comes from history.jsonl
         if (!isToolResult && typeof txt === 'string' && txt) {
@@ -322,15 +367,26 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         if (!m || typeof m !== 'object') break;
         const model = safeKey(m.model);
         if (model && !model.startsWith('<')) models.add(model);
-        if (o.isApiErrorMessage === true) tracker.event({ kind: 'api', text: apiError(m.content), ts });
+        if (!copied && o.isApiErrorMessage === true) tracker.event({ kind: 'api', text: apiError(m.content), ts });
         turns?.touch(ts);
         for (const b of Array.isArray(m.content) ? m.content : []) {
           if (!o.isSidechain && b?.type === 'text' && o.isApiErrorMessage !== true) turns?.onReply(b.text, ts);
-          if (b?.type === 'tool_use') {
+          if (b?.type === 'tool_use' && !copied) {
             s.toolCalls!++;
             const name = safeKey(b.name);
             if (name) s.topTools![name] = (s.topTools![name] ?? 0) + 1;
             tracker.start(b.id, b.name, ts, b.input);
+            if (now) now.calls++;
+            for (const m of memoryTouch(name ?? '', b.input)) {
+              const u = touched(m.file);
+              if (m.write) {
+                u.writes++;
+                if (ts && ts < (u.firstWrite ?? Infinity)) u.firstWrite = ts;
+              } else {
+                u.reads++;
+                if (ts) u.lastRead = Math.max(u.lastRead ?? 0, ts);
+              }
+            }
           }
         }
         // one API message may be split over several records: count usage once per message id
@@ -341,7 +397,7 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
         }
         if (!parent) s.assistantMessages!++;
         const u = m.usage;
-        if (u && typeof u === 'object') {
+        if (!copied && u && typeof u === 'object') {
           // cache_creation splits writes by TTL; 1-hour writes cost 2 × input vs 1.25 × for 5-minute.
           // Without the split (older transcripts) everything counts as 5-minute.
           const cc = u.cache_creation && typeof u.cache_creation === 'object' ? u.cache_creation : undefined;
@@ -357,6 +413,7 @@ async function parseTranscript(file: string, parent?: Parsed): Promise<Parsed | 
           };
           s.tokens!.input += usage.input;
           s.tokens!.output += usage.output;
+          if (now) now.output += usage.output;
           s.tokens!.cacheRead += usage.cacheRead;
           s.tokens!.cacheWrite += usage.cacheWrite;
           s.tokens!.cacheWrite1h = num(s.tokens!.cacheWrite1h) + usage.cacheWrite1h;

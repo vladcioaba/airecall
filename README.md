@@ -79,6 +79,11 @@ Goose, Cline, Roo Code and Kilo Code. Pick one in the browser and your terminal 
   time, tokens, cost and failures. **Timesheet**: active hours per project per day. **Export**:
   eval JSONL or OpenTelemetry GenAI traces for Sentry, Grafana or Langfuse. Commits made by an
   agent show on its session.
+- **Global and the memory report** (top of the project list, `m`, `airecall memory`): top-level memory
+  and instruction files, skills, MCP servers, agents, hooks and plugins; which memory notes reached a
+  Claude Code session and were opened; and signs of whether they help: corrections, interruptions, failed
+  tool calls and output per request with and without memory in context, and whether you still bring up
+  what a feedback note says. These are correlations from your own transcripts, not proof.
 - **Skills** (the toolbox button or `k`, a Skills tab per project, `airecall skills`): every skill your tools can
   load (your folders, project folders, Claude Code plugins and built-ins), which tools read each one,
   how often sessions used it, and how many tokens its line adds to every Claude Code session. Tabs:
@@ -152,6 +157,7 @@ airecall summarize last-quarter   # start an AI tool that reads that history and
                                # (q1…q4, 2025-q3, 3m, past 6 months, last-month, this-year, 2026-11…)
 airecall ask "what broke most often last month?"   # an AI tool answers from your history
 airecall health [--period 30d]    # tools, MCP servers, grouped failures, models/versions, alerts
+airecall memory [filter] [--json]   # memory notes: which reach the agent, are opened, seem to help; what loads globally
 airecall skills [--unused|--updates|--deprecated|--removable] [--all]   # your skills: use, on/off, tokens, what to update or remove
 airecall move ~/Work ~/Work/App --sessions <id> --memory <file.md>    # re-home sessions/memory (preview: --dry-run)
 airecall move ~/old ~/new --files     # move the folder itself, with all its sessions and memory
@@ -478,6 +484,7 @@ src/handoff.ts         builds and writes .airecall/HANDOFF.md
 src/history.ts         date-range history (airecall history), periods, timesheet, summarize/ask prompts
 src/health.ts          tools, MCP servers, grouped issues, model/version comparison, alerts
 src/trace.ts           session timeline from a Claude Code transcript
+src/memory.ts          memory report: use of each note, with/without comparison, what loads globally
 src/skills.ts          skill inventory across tools, usage, on/off settings, plugin actions, remove
 src/export.ts          eval JSONL and OpenTelemetry GenAI (OTLP/JSON) export
 src/search.ts          full-text corpus + ranking

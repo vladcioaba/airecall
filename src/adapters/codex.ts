@@ -35,6 +35,7 @@ export async function scanCodex(): Promise<Contribution[]> {
     const tracker = new ToolTracker();
     const activity = new Activity();
     let headerTime: number | undefined;
+    let named = false; // this file's own header was read
     let importedStart: number | undefined;
     function recordTime(ts?: number) {
       activity.tick(ts);
@@ -46,6 +47,12 @@ export async function scanCodex(): Promise<Contribution[]> {
     await eachJsonl(file, (o) => {
       const p = o.payload && typeof o.payload === 'object' ? o.payload : o;
       if (o.type === 'session_meta' || p.type === 'session_meta') {
+        // a fork copies its parent's records, header included: only the first header is this session's own
+        if (named) {
+          cwd ||= str(p.cwd) ?? '';
+          return;
+        }
+        named = true;
         // Defer the header until we know whether this is an imported session.
         headerTime = toMs(o.timestamp);
         cwd ||= str(p.cwd) ?? '';

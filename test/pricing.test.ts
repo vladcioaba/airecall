@@ -76,6 +76,12 @@ test('model names from Copilot, gateways, Bedrock and UIs get the API price', ()
   assert.equal(estimateCost('claude-opus-4.6', u), 5); // not claude-opus-4 ($15)
   assert.equal(estimateCost('claude-opus-5.5', u), 4);
   assert.equal(estimateCost('gpt-5', u), undefined);
+  assert.equal(estimateCost('claude-opus-5-6', u), 4);
+  assert.equal(estimateCost('claude-opus-5-6[1m]', u), 4);
+  assert.equal(estimateCost('claude-opus-4-1-20250805', u), 15);
+  assert.equal(estimateCost('claude-sonnet-4-20250514', u), 3);
+  // a version newer than this table has no known price: never the older model's
+  for (const m of ['claude-opus-5-9', 'claude-sonnet-5.7', 'claude-haiku-4-8', 'claude-opus-4-10']) assert.equal(estimateCost(m, u), undefined, m);
 });
 
 test('a stale or zero cost-state snapshot falls back to the token estimate', async () => {

@@ -86,7 +86,7 @@ function sanitize(e: any): Entry | undefined {
   // several tools have no title, so their adapters show the first prompt's opening words: those are prompt
   // text, and the index keeps none (README). A title the tool itself wrote is kept.
   const head = typeof title === 'string' ? title.replace(/…$/, '').trim() : '';
-  const fromPrompt = !!head && typeof firstPrompt === 'string' && oneLine(redact(firstPrompt), 4000).startsWith(head);
+  const fromPrompt = s.titleFromPrompt === true || (!!head && typeof firstPrompt === 'string' && oneLine(redact(firstPrompt), 4000).startsWith(head));
   // keep numbers; commits without their subjects, loops without the command
   const keptCommits = Array.isArray(commits) ? commits.filter((c: any) => /^[0-9a-f]{7,40}$/.test(c?.hash)).slice(0, 100).map((c: any) => ({ hash: c.hash, ts: Number(c.ts) || undefined })) : undefined;
   const loop = maxRepeat && typeof maxRepeat.tool === 'string' ? { tool: text(maxRepeat.tool) ?? '', count: Number(maxRepeat.count) || 0, ts: Number(maxRepeat.ts) || undefined } : undefined;

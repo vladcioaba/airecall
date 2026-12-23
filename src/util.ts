@@ -413,7 +413,7 @@ export class Turns {
 // ---------- tool calls, failures, loops, commits, active time (one session) ----------
 
 
-const DENIED = /doesn't want to proceed|tool use was rejected|permission (to use|for this action) .{0,80}denied|was denied by|denied by (the )?user|user (denied|rejected)/i;
+export const DENIED = /doesn't want to proceed|tool use was rejected|permission (to use|for this action) .{0,80}denied|was denied by|denied by (the )?user|user (denied|rejected)/i;
 const COMMIT_LINE = /^\[([^\]\s]{1,200})(?: \(root-commit\))? ([0-9a-f]{7,40})\] (.{1,300})$/m;
 
 /** A commit from a `git commit` call: "[branch hash] subject" output, else `git log --oneline`
@@ -485,6 +485,24 @@ function skillReads(name: string, input: unknown): Set<string> {
     if (m) out.add(m[1]!);
   }
   return out;
+}
+
+/** A memory note (…/memory/x.md, …/agent-memory/<agent>/x.md) or an instructions file agents load by name. */
+const MEMORY_PATH = String.raw`(?:[\\/](?:memory|agent-memory[\\/][^\\/\s"']+)[\\/][A-Za-z0-9][\w.-]*\.md|[\\/](?:CLAUDE(?:\.local)?|AGENTS|GEMINI)\.md)`;
+const MEMORY_FILE_ARG = new RegExp(MEMORY_PATH + '$');
+const MEMORY_READ_CMD = new RegExp(String.raw`(?:^|[\s;&|(])(?:cat|head|tail|sed\s+-n|less|more|bat)\b[^\n;&|<>]*?((?:~|[\\/])[^\s"']*?` + MEMORY_PATH + ')', 'g');
+
+/** Memory and instruction files a tool call opens or writes. Commands count only when they print the file. */
+export function memoryTouch(name: string, input: unknown): { file: string; write: boolean }[] {
+  const i = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  if (typeof i.file_path === 'string') return MEMORY_FILE_ARG.test(i.file_path) ? [{ file: i.file_path, write: WRITE_TOOL.test(name) }] : [];
+  if (typeof i.command !== 'string') return [];
+  return [...i.command.slice(0, 4000).matchAll(MEMORY_READ_CMD)].map((m) => ({ file: m[1]!.replace(/^~(?=[\\/])/, HOME), write: false }));
+}
+
+/** A prompt that opens by correcting the agent. English only, and only the opening words: a rough signal. */
+export function isCorrection(prompt: string): boolean {
+  return /^\s*(?:no\b(?!\s+(?:problem|worries|need))|nope\b|wrong\b|not (?:what|like that|that)\b|that'?s (?:not|wrong)|this is (?:wrong|not)|stop\b|undo\b|revert\b|don'?t\b|you (?:didn'?t|forgot|missed|broke|ignored)|why did(?:n'?t)? you|i (?:already )?(?:said|told you|asked)|(?:it(?:'s| is)? |this )?still (?:not|broken|wrong|fail\w*|doesn'?t|the same)|it (?:doesn'?t|does not|didn'?t) work)/i.test(prompt);
 }
 
 export class ToolTracker {
