@@ -12,12 +12,12 @@
 import type { Readable, Writable } from 'node:stream';
 import { computeHealth, parseBudgets } from './health.ts';
 import { buildHistory, corpusInRange, historyMarkdown, makeRange, PERIODS_HELP, timesheetText } from './history.ts';
-import { scanAll, type ScanResult } from './scan.ts';
+import { scanAll, scanQueue, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { skillInventory } from './skills.ts';
 import { computeStats } from './stats.ts';
 import { TOOLS } from './tools.ts';
-import { buildTrace, canTrace, traceText } from './trace.ts';
+import { buildTrace, canTrace, findSession, traceText } from './trace.ts';
 import type { Project } from './types.ts';
 import { tildify } from './util.ts';
 import { version } from './version.ts';
@@ -306,26 +306,19 @@ export interface McpServerOptions {
  * Exported separately from the stdio runner so tests can exercise every method directly.
  */
 export function createMcpHandler(opts: McpServerOptions = {}) {
-  const doScan = opts.scan ?? scanAll;
+  const scanOnce = scanQueue(opts.scan ?? scanAll);
   const ttl = opts.cacheTtlMs ?? CACHE_TTL_MS;
   let cached: ScanResult | undefined;
   let cachedAt = 0;
-  let inFlight: Promise<ScanResult> | undefined;
 
   async function getScan(force = false): Promise<ScanResult> {
     if (!force && cached && ttl > 0 && Date.now() - cachedAt < ttl) return cached;
-    if (!inFlight) {
-      inFlight = doScan()
-        .then((r) => {
-          cached = r;
-          cachedAt = Date.now();
-          return r;
-        })
-        .finally(() => {
-          inFlight = undefined;
-        });
+    const scan = await scanOnce(force);
+    if (!cached || scan.scannedAt >= cached.scannedAt) {
+      cached = scan;
+      cachedAt = Date.now();
     }
-    return inFlight;
+    return scan;
   }
 
   async function callTool(name: string, rawArgs: unknown): Promise<CallToolResult> {
@@ -542,9 +535,8 @@ export function createMcpHandler(opts: McpServerOptions = {}) {
           const format = strArg(args, 'format', 20) ?? 'text';
           if (format !== 'text' && format !== 'json') return errText('format must be "text" or "json".');
           const scan = await getScan();
-          const all = scan.projects.flatMap((p) => p.sessions);
-          const s = all.find((x) => x.id === id) ?? all.find((x) => x.id.startsWith(id));
-          if (!s) return errText(`No session matches "${id}".`);
+          const { session: s, matches } = findSession(scan.projects.flatMap((p) => p.sessions), id);
+          if (!s) return errText(matches ? `"${id}" matches ${matches} sessions; give more of the id.` : `No session matches "${id}".`);
           if (!canTrace(s))
             return errText(`Timelines are only available for Claude Code sessions with a transcript on disk (this is ${TOOLS[s.tool]?.label ?? s.tool}${s.archived ? ', transcript deleted' : ''}).`);
           const trace = await buildTrace(s);

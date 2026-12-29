@@ -43,6 +43,26 @@ export interface ScanResult {
   history: Map<string, Prompt[]>;
 }
 
+/**
+ * One scan at a time. A plain call joins the scan that is running. A `fresh` call must see the disk as it
+ * is now, and a running scan may already have read past a file that was just deleted or moved, so it waits
+ * for that scan and starts another. Fresh calls that wait together share it.
+ */
+export function scanQueue(run: () => Promise<ScanResult>): (fresh?: boolean) => Promise<ScanResult> {
+  let current: Promise<ScanResult> | undefined;
+  let next: Promise<ScanResult> | undefined;
+  const start = () => (current = run().finally(() => (current = undefined)));
+  return (fresh = false) => {
+    if (current && !fresh) return current;
+    if (next) return next;
+    if (!current) return start();
+    return (next = current.catch(() => {}).then(() => {
+      next = undefined;
+      return start();
+    }));
+  };
+}
+
 export async function scanAll(): Promise<ScanResult> {
   const t0 = Date.now();
   const errors: string[] = [];

@@ -334,6 +334,12 @@ export function join(...p: string[]): string {
   return path.join(...p);
 }
 
+/** The day `back` calendar days before `now`. Not now - back * 24 h: a day is 23 or 25 h long when clocks change. */
+export function dayBefore(now: number, back: number): string {
+  const d = new Date(now);
+  return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime());
+}
+
 /** Local calendar day, YYYY-MM-DD. */
 export function dayKey(ms: number): string {
   const d = new Date(ms);

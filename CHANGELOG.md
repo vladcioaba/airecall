@@ -3,6 +3,19 @@
 Every release is on npm as [`@walshard/airecall`](https://www.npmjs.com/package/@walshard/airecall)
 and tagged `vX.Y.Z` here.
 
+## 1.0.0 (2026-12-29)
+
+First stable version. From here on, a change that breaks a command, a flag, `--json` output or an MCP tool
+raises the first number of the version.
+
+- **Refresh after a change:** the list shown after a delete, move or archive always comes from a scan that
+  started afterwards. Before, it could reuse one already running and still show the old state. The same
+  goes for `refresh` in the MCP server.
+- **Picker:** `airecall pick` stays open when the computer sleeps.
+- **`airecall trace`** and the MCP `get_session_trace` say so when the start of an id fits several
+  sessions, instead of showing the first one.
+- **Usage chart:** no repeated or missing day when clocks change.
+
 ## 0.1.35 (2026-12-23)
 
 - **Global**, a box at the top of the project list: memory notes, top-level memory and instruction

@@ -1,6 +1,6 @@
 import { PRICING_AS_OF, addUsage, emptyUsage, estimateCost, totalTokens, type Usage } from './pricing.ts';
 import type { Project, Session, Tool } from './types.ts';
-import { HOME, dayKey, dict, join, readJson, safeKey } from './util.ts';
+import { HOME, dayBefore, dayKey, dict, join, readJson, safeKey } from './util.ts';
 
 export interface Cost {
   /** Cost the agent itself recorded (Claude `cost-state`). */
@@ -78,8 +78,9 @@ export interface ClaudeAllTime {
   busiestHours: { hour: number; count: number }[];
 }
 
-export function computeStats(projects: Project[], opts: { days?: number } = {}): Stats {
-  const sinceDay = opts.days ? dayKey(Date.now() - (opts.days - 1) * 864e5) : undefined;
+export function computeStats(projects: Project[], opts: { days?: number; now?: number } = {}): Stats {
+  const now = opts.now ?? Date.now();
+  const sinceDay = opts.days ? dayBefore(now, opts.days - 1) : undefined;
   const totals = { ...bucket(), recordedCost: 0, estimatedOnlyCost: 0, premiumRequests: 0, unpricedTokens: 0 };
   const byTool: Record<string, Bucket> = dict();
   const byModel: Record<string, Bucket & { priced: boolean }> = dict();
@@ -138,7 +139,7 @@ export function computeStats(projects: Project[], opts: { days?: number } = {}):
   const days = opts.days ?? 30;
   const daily: Stats['daily'] = [];
   for (let i = days - 1; i >= 0; i--) {
-    const day = dayKey(Date.now() - i * 864e5);
+    const day = dayBefore(now, i);
     daily.push({ day, ...(dailyMap.get(day) ?? { tokens: 0, cost: 0 }) });
   }
 

@@ -149,6 +149,15 @@ const fmtMs = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : ms < 60_000 ?
 const big = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
 const hms = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
 
+/** A session by its id or the start of it. A start that fits several sessions gives none, and how many. */
+export function findSession(sessions: Session[], id: string): { session?: Session; matches: number } {
+  const exact = sessions.find((s) => s.id === id);
+  if (exact) return { session: exact, matches: 1 };
+  const hits = sessions.filter((s) => s.id.startsWith(id));
+  const matches = new Set(hits.map((s) => s.id)).size;
+  return { session: matches === 1 ? hits[0] : undefined, matches };
+}
+
 /** Plain-text timeline for the terminal (and for agents): the last `limit` requests. */
 export function traceText(t: Trace, limit = 30): string {
   const w: string[] = [];

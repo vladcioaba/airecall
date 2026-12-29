@@ -15,7 +15,7 @@ import { computeHealth, parseBudgets } from './health.ts';
 import { buildTrace, canTrace } from './trace.ts';
 import { writeInto } from './handoff.ts';
 import { clean } from './util.ts';
-import { readProjectFile, scanAll, type ScanResult } from './scan.ts';
+import { readProjectFile, scanAll, scanQueue, type ScanResult } from './scan.ts';
 import { search } from './search.ts';
 import { effectRows, effectVerdict, memoryReport } from './memory.ts';
 import { listMoves, planMove, resolveTarget, runMove, suggestNewHome, undoMove } from './move.ts';
@@ -35,14 +35,33 @@ const MAX_BODY = 16 * 1024;
 const CLEAN_BODY = 1024 * 1024;
 
 let cache: ScanResult | undefined;
-let scanning: Promise<ScanResult> | undefined;
+const scanOnce = scanQueue(scanAll);
 
 async function getScan(force = false): Promise<ScanResult> {
   if (cache && !force && Date.now() - cache.scannedAt < 30_000) return cache;
-  // never let a forced refresh start a second concurrent scan
-  scanning ??= scanAll().finally(() => (scanning = undefined));
-  cache = await scanning;
-  return cache;
+  const scan = await scanOnce(force);
+  if (!cache || scan.scannedAt >= cache.scannedAt) cache = scan;
+  return scan;
+}
+
+/**
+ * Notices that the picker's tab is gone: no request for `goneMs`. Time the computer slept doesn't count,
+ * because the tab could not ping either; it shows as a gap between two checks.
+ */
+export function tabWatch(goneMs: number, checkMs: number) {
+  let lastPing = 0;
+  let lastCheck = 0;
+  return {
+    ping(now = Date.now()) {
+      lastPing = now;
+    },
+    gone(now = Date.now()): boolean {
+      const gap = lastCheck ? now - lastCheck : 0;
+      lastCheck = now;
+      if (lastPing && gap > checkMs * 4) lastPing = Math.min(now, lastPing + gap);
+      return lastPing > 0 && now - lastPing > goneMs;
+    },
+  };
 }
 
 /** List view: drop heavy fields. */
@@ -152,7 +171,11 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
   let origin = ''; // exact allowed origin, set once the port is known
   let resolveChoice: (c: Choice | undefined) => void = () => {};
   const chosen = new Promise<Choice | undefined>((r) => (resolveChoice = r));
-  let lastPing = 0;
+  // The tab pings every 3 s, but browsers throttle timers in background tabs (Chrome: about once a minute
+  // after 5 min hidden), so the grace period must comfortably exceed that or a still-open tab gets closed
+  // under the user.
+  const CHECK_MS = 5_000;
+  const tab = tabWatch(150_000, CHECK_MS);
   let done = false;
   // one-time launch link (see openWith): what the browser is started with instead of the key
   const launch = { nonce: Buffer.from(crypto.randomBytes(24).toString('base64url')), used: false, until: Date.now() + 120_000 };
@@ -191,7 +214,7 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
           if (req.headers.origin !== origin) throw new HttpError(403, 'bad origin');
           if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'json only');
         }
-        lastPing = Date.now();
+        tab.ping();
         return await api(req, res, url);
       }
 
@@ -684,14 +707,10 @@ export async function startServer(opts: ServerOptions): Promise<Choice | undefin
   if (!opts.pick) return new Promise(() => {}); // run until killed
 
   // Pick mode: wait for a choice, an explicit Close, or the tab going away.
-  // No idle/no-connect timeout. The tab pings every 3 s, but browsers throttle
-  // timers in background tabs (Chrome: about once a minute after 5 min hidden),
-  // so the grace period must comfortably exceed that or a still-open tab gets
-  // closed under the user.
-  const TAB_GONE_MS = 150_000;
+  // No idle/no-connect timeout.
   const watchdog = setInterval(() => {
-    if (lastPing && Date.now() - lastPing > TAB_GONE_MS) resolveChoice(undefined);
-  }, 5_000);
+    if (tab.gone()) resolveChoice(undefined);
+  }, CHECK_MS);
   const choice = await chosen;
   clearInterval(watchdog);
   // let the browser receive its response, then stop listening

@@ -23,7 +23,7 @@ import { HANDOFF_PROMPT, TOOL_IDS, TOOLS, isTool, onPath, startArgv, windowsLine
 import { forget, purge, STORE_FILE, summariesDir } from './store.ts';
 import { ASK_PROMPT, PERIODS_HELP, buildHistory, corpusInRange, historyMarkdown, hm, makeRange, questionFile, summaryPrompt, timesheetText, type Range } from './history.ts';
 import { computeAlerts, computeHealth, parseBudgets, type Alert, type Health } from './health.ts';
-import { buildTrace, canTrace, traceText } from './trace.ts';
+import { buildTrace, canTrace, findSession, traceText } from './trace.ts';
 import { exportEvals, exportOtel } from './export.ts';
 import { writeInto } from './handoff.ts';
 import { cwdMark } from './terminal.ts';
@@ -408,8 +408,8 @@ async function main(argv: string[]): Promise<void> {
       const id = args[0];
       if (!id || id.length < 6) return fail('usage: airecall trace <session-id> [--limit N] [--json]   (6+ characters of the id)');
       const scan = await scanAll();
-      const s = scan.projects.flatMap((p) => p.sessions).find((x) => x.id === id || x.id.startsWith(id));
-      if (!s) return fail(`no session "${id}"`);
+      const { session: s, matches } = findSession(scan.projects.flatMap((p) => p.sessions), id);
+      if (!s) return fail(matches ? `"${id}" matches ${matches} sessions; give more of the id` : `no session "${id}"`);
       if (!canTrace(s)) return fail(`timelines are available for Claude Code sessions with a transcript on disk (this is ${TOOLS[s.tool]?.label ?? s.tool}${s.archived ? ', transcript deleted' : ''})`);
       const t = (await buildTrace(s))!;
       if (flags.has('--json')) return void process.stdout.write(JSON.stringify(t, null, 2) + '\n');
